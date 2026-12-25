@@ -230,6 +230,21 @@ function parseFilePath(filePath: string): ParsedFilePath {
   };
 }
 
+function escapeRegExp(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasBoundedMatch(
+  haystack: string,
+  needle: string,
+  leadingBoundaryClass: string,
+): boolean {
+  const pattern = new RegExp(
+    `(^|[^${leadingBoundaryClass}])${escapeRegExp(needle)}($|[^a-z0-9_.-])`,
+  );
+  return pattern.test(haystack);
+}
+
 function scoreFile(
   rawLower: string,
   queryTokens: string[],
@@ -237,11 +252,14 @@ function scoreFile(
 ): number {
   let score = 0;
 
-  if (parsed.lowerPath && rawLower.includes(parsed.lowerPath)) {
+  if (
+    parsed.lowerPath &&
+    hasBoundedMatch(rawLower, parsed.lowerPath, "a-z0-9_./-")
+  ) {
     score += 10;
   } else if (
     parsed.lowerBaseWithExt.length >= 4 &&
-    rawLower.includes(parsed.lowerBaseWithExt)
+    hasBoundedMatch(rawLower, parsed.lowerBaseWithExt, "a-z0-9_.-")
   ) {
     score += 6;
   }

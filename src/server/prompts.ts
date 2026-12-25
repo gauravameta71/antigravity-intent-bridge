@@ -212,7 +212,7 @@ export function buildTranslatorPrompt(input: TranslatorPromptInput): string {
       `Call MCP server \`${MCP_SERVER_NAME}\` tool \`${SAVE_TRANSLATION_TOOL}\` ONCE with this exact JSON parameter contract, then stop immediately:`,
       fence(examplePayload),
       'Allowed enums: `scopeLabel`: "Quick Fix" | "Feature" | "Refactor" | "Architecture" | "Debug" | "Review"; `goldfishFindings[].severity`: "Blocker" | "Major" | "Nit"; `goldfishFindings[].lens`: "clarity" | "design" | "readiness"; `suggestedGlossaryEntries[].kind`: "phrase" | "typo"; `confidence`: "high" | "medium" | "low".',
-      "`clarifyingQuestions` items have shape `{ question: string, options: string[] }`. Keep `goldfishFindings` as `[]` unless inline checks are requested above.",
+      '`goldfishFindings` items have shape `{ severity: "Blocker" | "Major" | "Nit", lens: "clarity" | "design" | "readiness", note: string }`; `clarifyingQuestions` items have shape `{ question: string, options: string[] }`; `suggestedGlossaryEntries` items have shape `{ rawPhrase: string, engineeringMeaning: string, kind: "phrase" | "typo" }`. Keep `goldfishFindings` as `[]` unless inline checks are requested above.',
     ].join("\n"),
   );
 

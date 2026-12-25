@@ -74,6 +74,18 @@ describe("matchCandidateFiles", () => {
     );
   });
 
+  it("does not falsely match short basenames or paths inside longer filenames", () => {
+    const files = ["src/a.ts", "src/id.ts", "src/auth/login.ts"];
+    const ranked = matchCandidateFiles(
+      "fix login in beta.ts and valid.ts",
+      files,
+    );
+
+    assert.equal(ranked[0], "src/auth/login.ts");
+    assert.ok(!ranked.includes("src/a.ts"), "should not match src/a.ts inside beta.ts");
+    assert.ok(!ranked.includes("src/id.ts"), "should not match src/id.ts inside valid.ts");
+  });
+
   it("returns empty array for empty or unrelated input", () => {
     const files = ["src/billing/invoice.ts", "src/auth/login.ts"];
     assert.deepEqual(matchCandidateFiles("   ", files), []);

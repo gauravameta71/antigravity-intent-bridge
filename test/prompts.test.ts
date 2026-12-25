@@ -115,6 +115,23 @@ describe("buildTranslatorPrompt", () => {
     assert.ok(prompt.includes("AGENTS.md"));
     assert.ok(prompt.includes("EGM.md"));
 
+    // Exact JSON callback contract object shapes documented
+    for (const field of [
+      "severity",
+      "lens",
+      "note",
+      "rawPhrase",
+      "engineeringMeaning",
+      "kind",
+      "question",
+      "options",
+    ]) {
+      assert.ok(
+        prompt.includes(field),
+        `expected callback contract field ${field}`,
+      );
+    }
+
     // Inline EGM Goldfish checklist present for auto
     assert.match(prompt, /comprehension/i);
     assert.match(prompt, /design_critic/i);
