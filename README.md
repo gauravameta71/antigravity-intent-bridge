@@ -89,8 +89,8 @@ flowchart LR
 ### Install in 3 Steps
 
 ```bash
-git clone <repository-url>
-cd intent-bridge
+git clone https://github.com/gauravameta71/antigravity-intent-bridge.git
+cd antigravity-intent-bridge
 npm install && npm run install-plugin
 ```
 

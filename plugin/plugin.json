@@ -3,6 +3,9 @@
   "displayName": "Intent Bridge",
   "version": "0.1.0",
   "description": "Side-pane senior-engineer prompt translator that watches your project, decodes typos and rough prompts, and runs EGM Goldfish clarity checks with zero external API keys.",
+  "author": "Gaurav Mehta",
+  "homepage": "https://github.com/gauravameta71/antigravity-intent-bridge",
+  "repository": "https://github.com/gauravameta71/antigravity-intent-bridge",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Intent Bridge for this project",

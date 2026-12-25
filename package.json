@@ -1,7 +1,13 @@
 {
-  "name": "intent-bridge",
+  "name": "antigravity-intent-bridge",
   "version": "0.1.0",
-  "description": "Side-pane senior-engineer prompt translator MCP App plugin for Antigravity.",
+  "description": "Built exclusively for Google Antigravity — side-pane senior-engineer prompt translator MCP App plugin.",
+  "homepage": "https://github.com/gauravameta71/antigravity-intent-bridge",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gauravameta71/antigravity-intent-bridge.git"
+  },
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build:server": "node scripts/build-server.mjs",
