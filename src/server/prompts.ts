@@ -26,11 +26,27 @@ const DEPTH_GUIDANCE: Record<TranslationDepth, string> = {
     "Frame system boundaries, invariants, data flow, tradeoffs, failure modes, and a staged verification plan.",
 };
 
+const SPEED_BUDGET_BY_DEPTH: Record<TranslationDepth, string> = {
+  quick_fix:
+    "FAST PATH: rely on the brief and candidate paths first. Make at most 0-2 targeted read-only file checks (batched in 1 turn), skip shell/git commands, keep `seniorPrompt` concise (~60-180 words), and list only the 1-4 most relevant `referencedFiles`.",
+  match_scope:
+    "FAST PATH: rely on the brief, delta, and candidate paths first. Make at most 0-4 targeted read-only file checks (batched in parallel in 1 turn), avoid running shell/git commands unless strictly required, keep `seniorPrompt` tight (~100-350 words for typical tasks), and list only the top 3-8 `referencedFiles`.",
+  senior_spec:
+    "Stay brisk: batch at most 4-6 targeted read-only file checks in parallel rather than exploring the whole repo, and list the top 4-10 `referencedFiles`.",
+  architecture:
+    "Stay focused: batch at most 6-8 targeted read-only file checks in parallel across key boundaries, and list the top 5-12 `referencedFiles`.",
+};
+
 function fence(content: string): string {
   const matches = content.match(/`{3,}/g);
   const longest = matches ? Math.max(...matches.map((m) => m.length)) : 2;
   const delim = "`".repeat(longest + 1);
   return `${delim}\n${content}\n${delim}`;
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n... [trimmed for speed]`;
 }
 
 function formatList(items: string[], maxItems = 20): string {
@@ -43,7 +59,12 @@ function formatList(items: string[], maxItems = 20): string {
   return shown.join("\n");
 }
 
-function formatDeltaSummary(delta: ProjectDelta): string {
+function formatDeltaSummary(
+  delta: ProjectDelta,
+  depth: TranslationDepth = "match_scope",
+): string {
+  const diffCharBudget =
+    depth === "quick_fix" ? 2500 : depth === "match_scope" ? 6000 : 12000;
   const parts: string[] = [
     `Since: ${delta.since ?? "initial scan"}`,
     `Modified (${delta.modifiedFiles.length}): ${delta.modifiedFiles.slice(0, 12).join(", ") || "none"}`,
@@ -53,10 +74,13 @@ function formatDeltaSummary(delta: ProjectDelta): string {
   ];
 
   if (delta.newCommits.length > 0) {
-    parts.push("New commits:\n" + formatList(delta.newCommits, 10));
+    parts.push("New commits:\n" + formatList(delta.newCommits, 8));
   }
   if (delta.diffExcerpt.trim()) {
-    parts.push("Diff excerpt:\n" + fence(delta.diffExcerpt.trim()));
+    parts.push(
+      "Diff excerpt:\n" +
+        fence(truncateChars(delta.diffExcerpt.trim(), diffCharBudget)),
+    );
   }
 
   return parts.join("\n");
@@ -67,11 +91,13 @@ function formatElephantBrief(
   depth: TranslationDepth = "match_scope",
 ): string {
   const isQuickFix = depth === "quick_fix";
+  const isMatchScope = depth === "match_scope";
+  const docCharBudget = isMatchScope ? 2400 : 4096;
   const lines: string[] = [
     `Project: ${brief.projectName}`,
     `Canonical root: ${brief.canonicalRoot}`,
     `Stack: ${brief.stack.join(", ") || "unknown"}`,
-    `Folders: ${brief.folderMap.slice(0, isQuickFix ? 10 : 20).join(", ") || "none"}`,
+    `Folders: ${brief.folderMap.slice(0, isQuickFix ? 10 : isMatchScope ? 16 : 20).join(", ") || "none"}`,
   ];
 
   if (brief.productContext?.trim()) {
@@ -81,23 +107,32 @@ function formatElephantBrief(
   }
   if (!isQuickFix) {
     if (brief.readmeExcerpt?.trim()) {
-      lines.push(`README excerpt:\n${fence(brief.readmeExcerpt.trim())}`);
+      lines.push(
+        `README excerpt:\n${fence(truncateChars(brief.readmeExcerpt.trim(), docCharBudget))}`,
+      );
     }
     if (brief.egmExcerpt?.trim()) {
-      lines.push(`EGM excerpt:\n${fence(brief.egmExcerpt.trim())}`);
+      lines.push(
+        `EGM excerpt:\n${fence(truncateChars(brief.egmExcerpt.trim(), docCharBudget))}`,
+      );
     }
     if (brief.egmDocs.length > 0) {
-      lines.push(`EGM docs: ${brief.egmDocs.slice(0, 15).join(", ")}`);
+      lines.push(`EGM docs: ${brief.egmDocs.slice(0, 12).join(", ")}`);
     }
     if (brief.egmSitemapExcerpt?.trim()) {
-      lines.push(`EGM sitemap:\n${fence(brief.egmSitemapExcerpt.trim())}`);
+      lines.push(
+        `EGM sitemap:\n${fence(truncateChars(brief.egmSitemapExcerpt.trim(), docCharBudget))}`,
+      );
     }
     if (brief.ruleFiles.length > 0) {
       lines.push(
         "Repo rule files:\n" +
           brief.ruleFiles
-            .slice(0, 8)
-            .map((doc) => `- ${doc.path}:\n${fence(doc.excerpt.trim())}`)
+            .slice(0, isMatchScope ? 4 : 8)
+            .map(
+              (doc) =>
+                `- ${doc.path}:\n${fence(truncateChars(doc.excerpt.trim(), docCharBudget))}`,
+            )
             .join("\n"),
       );
     }
@@ -151,6 +186,11 @@ export function buildTranslatorPrompt(input: TranslatorPromptInput): string {
       `- Strictly prohibited: never read secret files (${SECRET_EXCLUSION_LIST}).`,
     ].join("\n"),
     [
+      "## Speed & Tool Budget",
+      `- ${SPEED_BUDGET_BY_DEPTH[input.depth]}`,
+      "- Prefer 1 parallel batch of targeted reads over sequential multi-turn exploration, then immediately call the callback tool.",
+    ].join("\n"),
+    [
       "## Decoding & Scope Rules",
       "- Silently decode typos, phonetic spellings, and voice-dictation word substitutions.",
       "- Rage-prompt normalization: strip frustration, profanity, and venting while preserving urgency, exact requirements, and quality bar. Never scold, lecture, or comment on tone or typos.",
@@ -167,9 +207,9 @@ export function buildTranslatorPrompt(input: TranslatorPromptInput): string {
   sections.push(
     `## Elephant Brief\n${formatElephantBrief(input.brief, input.depth)}`,
   );
-  sections.push(`## Project Delta\n${formatDeltaSummary(input.delta)}`);
+  sections.push(`## Project Delta\n${formatDeltaSummary(input.delta, input.depth)}`);
   sections.push(
-    `## Candidate File Paths\n${formatList(input.matchedFiles, 20)}`,
+    `## Candidate File Paths\n${formatList(input.matchedFiles, input.depth === "quick_fix" ? 10 : 15)}`,
   );
   sections.push(
     `## Matched Glossary Hints\n${formatGlossaryHints(input.matchedGlossary)}`,
@@ -286,7 +326,7 @@ export function buildGoldfishAuditPrompt(
     ].join("\n"),
     [
       "## Audit Lenses",
-      "Evaluate the prompt concisely through all three core lenses. Skip fluff and return `[]` if nothing genuinely needs fixing:",
+      "Stay fast: make at most 0-2 targeted read-only checks (batched in parallel), skip fluff, and return `[]` immediately if nothing genuinely needs fixing:",
       "- `comprehension` (lens: `clarity`): undefined terms, hidden assumptions, ambiguous scope, or missing acceptance criteria.",
       "- `design_critic` (lens: `design`): over-engineering, fragile coupling, unhandled edge cases, missing failure handling, or security/data-loss risks.",
       "- `implementation_readiness` (lens: `readiness`): missing concrete targets, inaccurate file references, vague execution steps, or untestable completion criteria.",

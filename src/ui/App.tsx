@@ -52,9 +52,9 @@ import { HeaderBar, type TabId } from "./components/HeaderBar";
 import { HistoryTab } from "./components/HistoryTab";
 import { TranslateTab } from "./components/TranslateTab";
 
-const POLL_FAST_MS = 1200;
-const POLL_SLOW_MS = 2500;
-const POLL_BACKOFF_AFTER_MS = 15000;
+const POLL_FAST_MS = 450;
+const POLL_SLOW_MS = 1200;
+const POLL_BACKOFF_AFTER_MS = 20000;
 const EDIT_DEBOUNCE_MS = 500;
 const MAX_IN_MEMORY_PROMPTS = 10;
 

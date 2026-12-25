@@ -548,6 +548,90 @@ export interface WatcherManagerOptions {
   driftPollMs?: number;
 }
 
+function scanBriefAndFingerprints(
+  projectRoot: string,
+  userProductNote?: string,
+): { brief: ElephantBrief; fingerprints: Record<string, FileFingerprint> } {
+  const canonicalRoot = tryRealpath(projectRoot);
+  const projectName = path.basename(canonicalRoot);
+  const stack = detectStack(canonicalRoot);
+
+  const folderMap: string[] = [];
+  const entries: Array<[string, FileFingerprint]> = [];
+
+  walkProjectFiles(canonicalRoot, (relPosix, stats) => {
+    if (folderMap.length < MAX_FOLDER_MAP && stats.size <= MAX_FOLDER_FILE_BYTES) {
+      folderMap.push(relPosix);
+    }
+    entries.push([relPosix, { mtimeMs: stats.mtimeMs, size: stats.size }]);
+    if (entries.length >= MAX_FINGERPRINTS) return false;
+  });
+
+  entries.sort(([a], [b]) => a.localeCompare(b));
+  const fingerprints: Record<string, FileFingerprint> = {};
+  for (const [relPosix, fingerprint] of entries) {
+    fingerprints[relPosix] = fingerprint;
+  }
+
+  const readmePath = findReadmePath(canonicalRoot);
+  const readmeExcerpt = readmePath
+    ? readDocExcerpt(canonicalRoot, readmePath)
+    : null;
+  const egmExcerpt = readDocExcerpt(canonicalRoot, "EGM.md");
+  const egmSitemapExcerpt = readDocExcerpt(
+    canonicalRoot,
+    "docs/designs/SITEMAP.md",
+  );
+  const egmDocs = collectEgmDocs(canonicalRoot);
+
+  const ruleFiles: DocExcerpt[] = [];
+  for (const relPath of RULE_FILE_CANDIDATES) {
+    const excerpt = readDocExcerpt(canonicalRoot, relPath);
+    if (excerpt !== null) {
+      ruleFiles.push({ path: relPath, excerpt });
+    }
+  }
+
+  const contextFileExcerpt = readDocExcerpt(
+    canonicalRoot,
+    ".intent-bridge/context.md",
+  );
+  const trimmedNote = userProductNote?.trim() ?? "";
+  let productContext: string | null = null;
+  if (contextFileExcerpt && trimmedNote) {
+    productContext = truncateUtf8Bytes(
+      `${contextFileExcerpt}\n\n---\n\n${redactText(trimmedNote)}`,
+      MAX_DOC_BYTES,
+      DOC_TRUNCATION_MARKER,
+    );
+  } else if (contextFileExcerpt) {
+    productContext = contextFileExcerpt;
+  } else if (trimmedNote) {
+    productContext = truncateUtf8Bytes(
+      redactText(trimmedNote),
+      MAX_DOC_BYTES,
+      DOC_TRUNCATION_MARKER,
+    );
+  }
+
+  return {
+    brief: {
+      projectName,
+      canonicalRoot,
+      stack,
+      folderMap,
+      readmeExcerpt,
+      egmExcerpt,
+      ruleFiles,
+      egmDocs,
+      egmSitemapExcerpt,
+      productContext,
+      scannedAt: new Date().toISOString(),
+    },
+    fingerprints,
+  };
+}
+
 export class WatcherManager {
   private readonly store: Store;
   private readonly maxWatchers: number;
@@ -590,8 +674,10 @@ export class WatcherManager {
       const now = new Date().toISOString();
       const existing = this.store.getProject(projectId);
       const gitPromise = readGitSnapshot(realRoot);
-      const brief = scanElephantBrief(realRoot, existing?.userProductNote);
-      const fingerprints = buildFileFingerprintMap(realRoot);
+      const { brief, fingerprints } = scanBriefAndFingerprints(
+        realRoot,
+        existing?.userProductNote,
+      );
       const git = await gitPromise;
 
       const changeFeed = existing ? existing.changeFeed.slice(0, MAX_CHANGE_FEED) : [];
@@ -636,9 +722,12 @@ export class WatcherManager {
 
       const canonicalRoot = entry?.canonicalRoot ?? existing!.canonicalRoot;
       const now = new Date().toISOString();
-      const brief = scanElephantBrief(canonicalRoot, existing?.userProductNote);
-      const git = await readGitSnapshot(canonicalRoot);
-      const currFingerprints = buildFileFingerprintMap(canonicalRoot);
+      const gitPromise = readGitSnapshot(canonicalRoot);
+      const { brief, fingerprints: currFingerprints } = scanBriefAndFingerprints(
+        canonicalRoot,
+        existing?.userProductNote,
+      );
+      const git = await gitPromise;
 
       let changeFeed = existing ? [...existing.changeFeed] : [];
       if (entry) {
@@ -698,8 +787,10 @@ export class WatcherManager {
       const canonicalRoot = entry?.canonicalRoot ?? existing!.canonicalRoot;
       const now = new Date().toISOString();
       const gitPromise = readGitSnapshot(canonicalRoot);
-      const brief = scanElephantBrief(canonicalRoot, existing?.userProductNote);
-      const files = buildFileFingerprintMap(canonicalRoot);
+      const { brief, fingerprints: files } = scanBriefAndFingerprints(
+        canonicalRoot,
+        existing?.userProductNote,
+      );
       const git = await gitPromise;
 
       const currSnapshot: PromptSnapshot = {
