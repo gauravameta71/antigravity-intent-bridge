@@ -21,7 +21,6 @@ import {
   IconCheck,
   IconClose,
   IconCopy,
-  IconFile,
   IconFolder,
   IconPaperclip,
   IconRefresh,
@@ -43,6 +42,8 @@ const QUICK_STARTERS = [
     prompt: "Audit and harden the architecture, edge cases, and error handling for ",
   },
 ];
+
+const VISIBLE_FILES_DEFAULT = 4;
 
 export interface TranslateTabProps {
   activeProject: ProjectRecord | null;
@@ -121,6 +122,29 @@ function mappingKey(entry: SuggestedGlossaryEntry): string {
   return `${entry.kind}:${entry.rawPhrase.trim().toLowerCase()}`;
 }
 
+function fileBasename(relPath: string): string {
+  const parts = relPath.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? relPath;
+}
+
+function summarizeGoldfishFindings(
+  findings: Array<{ severity: "Blocker" | "Major" | "Nit" }>,
+  questionCount: number,
+): string {
+  const counts = { Blocker: 0, Major: 0, Nit: 0 };
+  for (const f of findings) {
+    counts[f.severity] += 1;
+  }
+  const parts: string[] = [];
+  if (counts.Blocker > 0) parts.push(`${counts.Blocker} Blocker`);
+  if (counts.Major > 0) parts.push(`${counts.Major} Major`);
+  if (counts.Nit > 0) parts.push(`${counts.Nit} Nit`);
+  if (questionCount > 0) {
+    parts.push(`${questionCount} question${questionCount === 1 ? "" : "s"}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "All clear";
+}
+
 export function TranslateTab({
   activeProject,
   discoveredProjects,
@@ -169,6 +193,7 @@ export function TranslateTab({
   onClearFeedback,
 }: TranslateTabProps) {
   const [includeFiles, setIncludeFiles] = useState(true);
+  const [showAllFiles, setShowAllFiles] = useState(false);
   const [bindPath, setBindPath] = useState("");
   const [bindError, setBindError] = useState<string | null>(null);
   const [binding, setBinding] = useState(false);
@@ -178,6 +203,10 @@ export function TranslateTab({
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const seniorRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    setShowAllFiles(false);
+  }, [draft?.draftId]);
 
   const isInFlight =
     draft !== null &&
@@ -213,7 +242,7 @@ export function TranslateTab({
     const el = composerRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(140, Math.max(44, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(140, Math.max(42, el.scrollHeight))}px`;
   }, [composerText]);
 
   // Auto-size senior prompt textarea
@@ -222,7 +251,7 @@ export function TranslateTab({
     const el = seniorRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(340, Math.max(104, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(280, Math.max(112, el.scrollHeight))}px`;
   }, [seniorText, draft?.draftId]);
 
   const changedItems = useMemo(() => {
@@ -319,7 +348,7 @@ export function TranslateTab({
 
   const goldfishBadge = draft?.goldfishModeUsed
     ? draft.goldfishModeUsed === "deep_verified"
-      ? { label: "Deep Goldfish Verified", cls: "ib-badge--ok" }
+      ? { label: "Deep Verified", cls: "ib-badge--ok" }
       : draft.goldfishModeUsed === "self_checked"
         ? { label: "Self-checked", cls: "ib-badge--info" }
         : { label: "Goldfish Off", cls: "" }
@@ -347,6 +376,36 @@ export function TranslateTab({
     if (!trimmed) return 0;
     return trimmed.split(/\s+/).length;
   }, [seniorText]);
+
+  const readyResult =
+    draft && draft.status === "ready" && draft.result ? draft.result : null;
+  const referencedFiles = readyResult?.referencedFiles ?? [];
+  const visibleFiles = showAllFiles
+    ? referencedFiles
+    : referencedFiles.slice(0, VISIBLE_FILES_DEFAULT);
+  const hiddenFileCount = Math.max(
+    0,
+    referencedFiles.length - VISIBLE_FILES_DEFAULT,
+  );
+  const hasUrgentGoldfish = Boolean(
+    goldfishError ||
+      (readyResult &&
+        (readyResult.clarifyingQuestions.length > 0 ||
+          readyResult.goldfishFindings.some((f) => f.severity === "Blocker"))),
+  );
+  const showGoldfishSection = Boolean(
+    readyResult &&
+      (readyResult.goldfishFindings.length > 0 ||
+        readyResult.clarifyingQuestions.length > 0 ||
+        goldfishError ||
+        (draft?.goldfishModeUsed !== "deep_verified" &&
+          canSendMessage &&
+          canCallTools)),
+  );
+  const hasSecondaryNotes = Boolean(
+    readyResult &&
+      (readyResult.changeSummary.trim() || readyResult.correctedInput.trim()),
+  );
 
   return (
     <div className="ib-main">
@@ -476,8 +535,11 @@ export function TranslateTab({
                 )}
 
                 <details className="ib-disclosure">
-                  <summary style={{ fontSize: 11 }}>
-                    Or paste a folder path manually…
+                  <summary style={{ fontSize: 11.5 }}>
+                    <span className="ib-disclosure-summary-left">
+                      <span className="ib-disclosure-caret">▸</span>
+                      <span>Or paste a folder path manually…</span>
+                    </span>
                   </summary>
                   <form
                     onSubmit={handleBindSubmit}
@@ -485,7 +547,7 @@ export function TranslateTab({
                       display: "flex",
                       flexDirection: "column",
                       gap: 6,
-                      marginTop: 6,
+                      marginTop: 8,
                     }}
                   >
                     <input
@@ -527,12 +589,15 @@ export function TranslateTab({
             {changedItems.length > 0 && (
               <details className="ib-disclosure">
                 <summary>
-                  <span className="ib-dot ib-dot--live" />
-                  <span>
-                    Since last prompt: {changedItems.length} changed
+                  <span className="ib-disclosure-summary-left">
+                    <span className="ib-dot ib-dot--live" />
+                    <span>
+                      Since last prompt: {changedItems.length} changed
+                    </span>
                   </span>
+                  <span className="ib-disclosure-caret">▸</span>
                 </summary>
-                <div className="ib-change-list" style={{ marginTop: 6 }}>
+                <div className="ib-change-list" style={{ marginTop: 8 }}>
                   {changedItems.slice(0, 14).map((item) => (
                     <div key={`${item.kind}:${item.path}`} className="ib-change-row">
                       <span className={`ib-kind-tag ib-kind-tag--${item.kind}`}>
@@ -754,16 +819,16 @@ export function TranslateTab({
           </div>
         )}
 
-        {draft && draft.status === "ready" && draft.result && (
+        {draft && readyResult && (
           <div className="ib-card">
-            {/* Review header badges */}
+            {/* Clean status row */}
             <div className="ib-row-between">
               <div className="ib-row">
                 <span className="ib-badge ib-badge--info">
-                  {draft.result.scopeLabel}
+                  {readyResult.scopeLabel}
                 </span>
                 <span className={`ib-badge ${confidenceBadgeClass}`}>
-                  {draft.result.confidence} confidence
+                  {readyResult.confidence} confidence
                 </span>
                 {goldfishBadge && (
                   <span className={`ib-badge ${goldfishBadge.cls}`}>
@@ -783,80 +848,18 @@ export function TranslateTab({
               </button>
             </div>
 
-            {/* Subtle collapsed Read as... disclosure */}
-            {draft.result.correctedInput.trim() && (
-              <details className="ib-disclosure">
-                <summary>Read as…</summary>
-                <div className="ib-disclosure-body" spellCheck={false}>
-                  {draft.result.correctedInput}
-                </div>
-              </details>
-            )}
-
-            {/* What I understood */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              <span className="ib-section-label">What I understood</span>
-              <div className="ib-sm" style={{ wordBreak: "break-word" }}>
-                {draft.result.understoodSummary}
-              </div>
+            {/* Plain-English summary */}
+            <div className="ib-summary-text">
+              {readyResult.understoodSummary}
             </div>
 
-            {/* Referenced files + change summary */}
-            {(draft.result.referencedFiles.length > 0 ||
-              draft.result.changeSummary.trim()) && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                <span className="ib-section-label">Matched context</span>
-                {draft.result.referencedFiles.length > 0 && (
-                  <div className="ib-row">
-                    {draft.result.referencedFiles.map((file) =>
-                      file.verified ? (
-                        <button
-                          key={file.path}
-                          type="button"
-                          className="ib-file-pill"
-                          title={
-                            file.reason
-                              ? `${file.path} — ${file.reason}`
-                              : `Open ${file.path}`
-                          }
-                          onClick={() => void onOpenFile(file.path)}
-                        >
-                          <IconFile size={10} />
-                          <span>{file.path}</span>
-                        </button>
-                      ) : (
-                        <span
-                          key={file.path}
-                          className="ib-file-pill ib-file-pill--unverified"
-                          title={
-                            file.reason
-                              ? `${file.path} (not verified in repo) — ${file.reason}`
-                              : `${file.path} (not verified in repo)`
-                          }
-                        >
-                          <IconFile size={10} />
-                          <span>{file.path}</span>
-                          <span style={{ opacity: 0.8 }}>· unverified</span>
-                        </span>
-                      ),
-                    )}
-                  </div>
-                )}
-                {draft.result.changeSummary.trim() && (
-                  <div className="ib-xs ib-muted">
-                    {draft.result.changeSummary}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Editable Senior Prompt */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            {/* Hero editable prompt */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div className="ib-row-between">
                 <div className="ib-row" style={{ gap: 6 }}>
-                  <span className="ib-section-label">Senior-level prompt</span>
+                  <span className="ib-section-label">Ready prompt</span>
                   <span className="ib-xs ib-subtle ib-mono">
-                    {seniorWordCount}w
+                    {seniorWordCount.toLocaleString()}w
                   </span>
                 </div>
                 <label className="ib-checkbox">
@@ -865,14 +868,14 @@ export function TranslateTab({
                     checked={includeFiles}
                     onChange={(event) => setIncludeFiles(event.target.checked)}
                   />
-                  <span>Include referenced file list</span>
+                  <span>Include file list</span>
                 </label>
               </div>
               <textarea
                 ref={seniorRef}
-                className="ib-textarea"
+                className="ib-textarea ib-textarea--prompt"
                 aria-label="Senior-level prompt"
-                value={draft.result.seniorPrompt}
+                value={readyResult.seniorPrompt}
                 onChange={(event) =>
                   onSeniorPromptEdit(draft.draftId, event.target.value)
                 }
@@ -880,135 +883,8 @@ export function TranslateTab({
               />
             </div>
 
-            {/* Goldfish Check */}
-            {(draft.result.goldfishFindings.length > 0 ||
-              draft.result.clarifyingQuestions.length > 0 ||
-              goldfishError ||
-              (draft.goldfishModeUsed !== "deep_verified" &&
-                canSendMessage &&
-                canCallTools)) && (
-              <div className="ib-card ib-card--subtle">
-                <div className="ib-row-between">
-                  <span className="ib-section-label">Goldfish Check</span>
-                  {draft.goldfishModeUsed !== "deep_verified" &&
-                    canSendMessage &&
-                    canCallTools && (
-                      <button
-                        type="button"
-                        className="ib-btn ib-btn--xs"
-                        onClick={() => void onRunDeepGoldfish(draft.draftId)}
-                      >
-                        <IconShield size={11} />
-                        Deep Goldfish Audit
-                      </button>
-                    )}
-                </div>
-
-                {goldfishError && (
-                  <div className="ib-xs" style={{ color: "var(--ib-err-fg)" }}>
-                    {goldfishError}
-                  </div>
-                )}
-
-                {draft.result.goldfishFindings.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {draft.result.goldfishFindings.map((finding, idx) => (
-                      <div key={idx} className="ib-finding">
-                        <span
-                          className={`ib-badge ${
-                            finding.severity === "Blocker"
-                              ? "ib-badge--err"
-                              : finding.severity === "Major"
-                                ? "ib-badge--warn"
-                                : "ib-badge--info"
-                          }`}
-                        >
-                          {finding.severity}
-                        </span>
-                        <div style={{ minWidth: 0 }}>
-                          <span className="ib-xs ib-subtle ib-mono">
-                            {finding.lens}:{" "}
-                          </span>
-                          <span className="ib-finding-note">{finding.note}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {draft.result.clarifyingQuestions.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {draft.result.clarifyingQuestions.map((item, qIdx) => (
-                      <div
-                        key={qIdx}
-                        style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                      >
-                        <div className="ib-xs ib-strong">{item.question}</div>
-                        <div className="ib-row">
-                          {item.options.map((opt) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              className="ib-chip"
-                              onClick={() => {
-                                onRefineWithOption(
-                                  draft.draftId,
-                                  item.question,
-                                  opt,
-                                );
-                                window.requestAnimationFrame(() =>
-                                  composerRef.current?.focus(),
-                                );
-                              }}
-                            >
-                              {opt}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Suggested Glossary Mappings */}
-            {draft.result.suggestedGlossaryEntries.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                <span className="ib-section-label">Suggested mappings</span>
-                {draft.result.suggestedGlossaryEntries.map((entry) => {
-                  const key = mappingKey(entry);
-                  const saved = savedMappingKeys.has(key);
-                  return (
-                    <div key={key} className="ib-mapping-row">
-                      <div style={{ minWidth: 0, wordBreak: "break-word" }}>
-                        <span className="ib-mono">{entry.rawPhrase}</span>
-                        <span className="ib-subtle"> → </span>
-                        <span>{entry.engineeringMeaning}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="ib-btn ib-btn--xs"
-                        disabled={saved || !canCallTools}
-                        onClick={() => void onSaveSuggestedMapping(entry)}
-                      >
-                        {saved ? (
-                          <>
-                            <IconCheck size={10} />
-                            Saved
-                          </>
-                        ) : (
-                          "Save"
-                        )}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Action bar */}
-            <div className="ib-row" style={{ paddingTop: 2 }}>
+            {/* Primary Action Bar — immediately reachable with zero scrolling */}
+            <div className="ib-action-bar">
               {canSendMessage && (
                 <button
                   type="button"
@@ -1019,6 +895,14 @@ export function TranslateTab({
                   Send to Chat
                 </button>
               )}
+              <button
+                type="button"
+                className="ib-btn"
+                onClick={() => void handleCopyClick()}
+              >
+                {copiedId ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                {copiedId ? "Copied" : "Copy"}
+              </button>
               {canUpdateContext && (
                 <button
                   type="button"
@@ -1029,14 +913,6 @@ export function TranslateTab({
                   Attach Pill
                 </button>
               )}
-              <button
-                type="button"
-                className="ib-btn"
-                onClick={() => void handleCopyClick()}
-              >
-                {copiedId ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                {copiedId ? "Copied" : "Copy"}
-              </button>
               {canSendMessage && canCallTools && (
                 <button
                   type="button"
@@ -1053,6 +929,295 @@ export function TranslateTab({
                 </button>
               )}
             </div>
+
+            {/* Calm Secondary Details Stack */}
+            {(referencedFiles.length > 0 ||
+              showGoldfishSection ||
+              readyResult.suggestedGlossaryEntries.length > 0 ||
+              hasSecondaryNotes) && (
+              <div className="ib-details-stack">
+                {/* Calm, collapsible file pills */}
+                {referencedFiles.length > 0 && (
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                  >
+                    <div className="ib-row" style={{ gap: 5 }}>
+                      <span className="ib-xs ib-subtle">
+                        {referencedFiles.length} file
+                        {referencedFiles.length === 1 ? "" : "s"}
+                      </span>
+                      {visibleFiles.map((file) =>
+                        file.verified ? (
+                          <button
+                            key={file.path}
+                            type="button"
+                            className="ib-file-pill"
+                            title={
+                              file.reason
+                                ? `${file.path} — ${file.reason}`
+                                : `Open ${file.path}`
+                            }
+                            onClick={() => void onOpenFile(file.path)}
+                          >
+                            <span
+                              className="ib-dot ib-dot--ok"
+                              aria-hidden="true"
+                            />
+                            <span>{fileBasename(file.path)}</span>
+                          </button>
+                        ) : (
+                          <span
+                            key={file.path}
+                            className="ib-file-pill ib-file-pill--unverified"
+                            title={
+                              file.reason
+                                ? `${file.path} (not verified in repo) — ${file.reason}`
+                                : `${file.path} (not verified in repo)`
+                            }
+                          >
+                            <span
+                              className="ib-dot ib-dot--warn"
+                              aria-hidden="true"
+                            />
+                            <span>{fileBasename(file.path)}</span>
+                          </span>
+                        ),
+                      )}
+                      {hiddenFileCount > 0 && (
+                        <button
+                          type="button"
+                          className="ib-file-pill ib-file-pill--toggle"
+                          onClick={() => setShowAllFiles((prev) => !prev)}
+                        >
+                          {showAllFiles ? "Show less" : `+${hiddenFileCount} more`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Collapsible Goldfish Check — auto-open only on Blocker/questions/error */}
+                {showGoldfishSection && (
+                  <details
+                    key={`${draft.draftId}:${hasUrgentGoldfish ? "open" : "closed"}`}
+                    className="ib-disclosure"
+                    open={hasUrgentGoldfish}
+                  >
+                    <summary>
+                      <span className="ib-disclosure-summary-left">
+                        <span className="ib-disclosure-caret">▸</span>
+                        <span
+                          className={`ib-dot ${
+                            hasUrgentGoldfish
+                              ? "ib-dot--err"
+                              : readyResult.goldfishFindings.length > 0
+                                ? "ib-dot--warn"
+                                : "ib-dot--ok"
+                          }`}
+                        />
+                        <span>
+                          Goldfish ·{" "}
+                          {summarizeGoldfishFindings(
+                            readyResult.goldfishFindings,
+                            readyResult.clarifyingQuestions.length,
+                          )}
+                        </span>
+                      </span>
+                      {draft.goldfishModeUsed !== "deep_verified" &&
+                        canSendMessage &&
+                        canCallTools && (
+                          <button
+                            type="button"
+                            className="ib-btn ib-btn--ghost ib-btn--xs"
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              void onRunDeepGoldfish(draft.draftId);
+                            }}
+                          >
+                            <IconShield size={11} />
+                            Deep Audit
+                          </button>
+                        )}
+                    </summary>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        marginTop: 9,
+                      }}
+                    >
+                      {goldfishError && (
+                        <div
+                          className="ib-xs"
+                          style={{ color: "var(--ib-err-fg)" }}
+                        >
+                          {goldfishError}
+                        </div>
+                      )}
+
+                      {readyResult.goldfishFindings.length > 0 && (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 5,
+                          }}
+                        >
+                          {readyResult.goldfishFindings.map((finding, idx) => (
+                            <div key={idx} className="ib-finding">
+                              <span
+                                className={`ib-badge ${
+                                  finding.severity === "Blocker"
+                                    ? "ib-badge--err"
+                                    : finding.severity === "Major"
+                                      ? "ib-badge--warn"
+                                      : "ib-badge--info"
+                                }`}
+                              >
+                                {finding.severity}
+                              </span>
+                              <div style={{ minWidth: 0 }}>
+                                <span className="ib-xs ib-subtle ib-mono">
+                                  {finding.lens}:{" "}
+                                </span>
+                                <span className="ib-finding-note">
+                                  {finding.note}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {readyResult.clarifyingQuestions.length > 0 && (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 7,
+                          }}
+                        >
+                          {readyResult.clarifyingQuestions.map((item, qIdx) => (
+                            <div
+                              key={qIdx}
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 5,
+                              }}
+                            >
+                              <div className="ib-xs ib-strong">
+                                {item.question}
+                              </div>
+                              <div className="ib-row">
+                                {item.options.map((opt) => (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    className="ib-chip"
+                                    onClick={() => {
+                                      onRefineWithOption(
+                                        draft.draftId,
+                                        item.question,
+                                        opt,
+                                      );
+                                      window.requestAnimationFrame(() =>
+                                        composerRef.current?.focus(),
+                                      );
+                                    }}
+                                  >
+                                    {opt}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                )}
+
+                {/* Suggested Glossary Mappings */}
+                {readyResult.suggestedGlossaryEntries.length > 0 && (
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 5 }}
+                  >
+                    <span className="ib-section-label">Suggested mappings</span>
+                    {readyResult.suggestedGlossaryEntries.map((entry) => {
+                      const key = mappingKey(entry);
+                      const saved = savedMappingKeys.has(key);
+                      return (
+                        <div key={key} className="ib-mapping-row">
+                          <div style={{ minWidth: 0, wordBreak: "break-word" }}>
+                            <span className="ib-mono">{entry.rawPhrase}</span>
+                            <span className="ib-subtle"> → </span>
+                            <span>{entry.engineeringMeaning}</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="ib-btn ib-btn--xs"
+                            disabled={saved || !canCallTools}
+                            onClick={() => void onSaveSuggestedMapping(entry)}
+                          >
+                            {saved ? (
+                              <>
+                                <IconCheck size={10} />
+                                Saved
+                              </>
+                            ) : (
+                              "Save"
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Quiet collapsible notes (git state + typo-cleaned input) */}
+                {hasSecondaryNotes && (
+                  <details className="ib-disclosure ib-disclosure--quiet">
+                    <summary>
+                      <span className="ib-disclosure-summary-left">
+                        <span className="ib-disclosure-caret">▸</span>
+                        <span className="ib-xs ib-subtle">
+                          Workspace notes &amp; original wording
+                        </span>
+                      </span>
+                    </summary>
+                    <div
+                      className="ib-disclosure-body"
+                      style={{ display: "flex", flexDirection: "column", gap: 8 }}
+                    >
+                      {readyResult.changeSummary.trim() && (
+                        <div>
+                          <div className="ib-xs ib-strong" style={{ marginBottom: 2 }}>
+                            Workspace state
+                          </div>
+                          <div className="ib-xs ib-muted">
+                            {readyResult.changeSummary}
+                          </div>
+                        </div>
+                      )}
+                      {readyResult.correctedInput.trim() && (
+                        <div spellCheck={false}>
+                          <div className="ib-xs ib-strong" style={{ marginBottom: 2 }}>
+                            Read as
+                          </div>
+                          <div className="ib-xs ib-muted">
+                            {readyResult.correctedInput}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1081,7 +1246,7 @@ export function TranslateTab({
             className="ib-composer-input"
             aria-label="Rough prompt input"
             spellCheck={false}
-            placeholder="Vent or describe roughly what you want — typos are totally fine…"
+            placeholder="Describe what you want in plain English — typos are totally fine…"
             value={composerText}
             onChange={(event) => onComposerTextChange(event.target.value)}
             onKeyDown={handleComposerKeyDown}
@@ -1116,11 +1281,11 @@ export function TranslateTab({
               </select>
             </div>
 
-            <div className="ib-row" style={{ gap: 6 }}>
+            <div className="ib-row" style={{ gap: 5 }}>
               {canCallTools && (
                 <button
                   type="button"
-                  className="ib-btn ib-btn--xs"
+                  className="ib-btn ib-btn--ghost ib-btn--xs"
                   disabled={!activeProject || !composerText.trim()}
                   onClick={() => void onCopyContextPack()}
                   title="Copy zero-quota Context Pack (works even when model quota is exhausted)"
