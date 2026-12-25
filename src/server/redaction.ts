@@ -78,7 +78,7 @@ const BINARY_EXTENSIONS = new Set([
 const SECRET_FILE_PATTERNS: RegExp[] = [
   /^\.env(\..+)?$/i,
   /\.(pem|key|p12|pfx|keystore|jks)$/i,
-  /^id_(rsa|ed25519)(\..*)?$/i,
+  /^id_(rsa|ed25519)/i,
   /secret/i,
   /credential/i,
   /^token\.json$/i,
