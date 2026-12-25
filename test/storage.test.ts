@@ -384,3 +384,61 @@ test("corrupt state.json and glossary.json recover without throwing and create b
   const tmpFiles = listFilesRecursive(tmpDir).concat(listFilesRecursive(tmpDir2)).filter((f) => f.endsWith(".tmp"));
   assert.deepEqual(tmpFiles, []);
 });
+
+test("schema-corrupt project and draft JSON files missing or mistyped timestamps are backed up safely", (t) => {
+  const tmpDir = makeTempDir(t, "intent-bridge-storage-schema-corrupt-");
+  const store = new Store(tmpDir);
+  const projId = computeProjectId("/tmp/schema-proj");
+
+  fs.mkdirSync(path.join(tmpDir, "projects"), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, "drafts"), { recursive: true });
+
+  // Syntactically valid JSON missing/mistyping required timestamp fields
+  fs.writeFileSync(
+    path.join(tmpDir, "projects", "missing-ts.json"),
+    JSON.stringify({ projectId: "missing-ts", canonicalRoot: "/x" }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmpDir, "projects", "bad-ts.json"),
+    JSON.stringify({
+      projectId: "bad-ts",
+      canonicalRoot: "/y",
+      lastOpenedAt: 123,
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmpDir, "drafts", "missing-draft-ts.json"),
+    JSON.stringify({ draftId: "missing-draft-ts", projectId: projId }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tmpDir, "drafts", "bad-draft-ts.json"),
+    JSON.stringify({
+      draftId: "bad-draft-ts",
+      projectId: projId,
+      createdAt: "2026-12-25T00:00:00.000Z",
+      updatedAt: null,
+    }),
+    "utf8",
+  );
+
+  // None of these calls should throw in compareTimestampsDesc
+  assert.deepEqual(store.listProjects(), []);
+  assert.deepEqual(store.listDraftsForProject(projId), []);
+  assert.equal(store.getLatestDraft(projId), null);
+
+  const validDraft = makeDraft("valid-1", projId, "2026-12-25T10:00:00.000Z");
+  store.saveDraft(validDraft);
+  assert.deepEqual(store.getLatestDraft(projId), validDraft);
+
+  const projectFiles = fs.readdirSync(path.join(tmpDir, "projects"));
+  assert.ok(projectFiles.some((n) => /^missing-ts\.json\.corrupt-\d+/.test(n)));
+  assert.ok(projectFiles.some((n) => /^bad-ts\.json\.corrupt-\d+/.test(n)));
+
+  const draftFiles = fs.readdirSync(path.join(tmpDir, "drafts"));
+  assert.ok(draftFiles.some((n) => /^missing-draft-ts\.json\.corrupt-\d+/.test(n)));
+  assert.ok(draftFiles.some((n) => /^bad-draft-ts\.json\.corrupt-\d+/.test(n)));
+});

@@ -226,7 +226,9 @@ function parseProjectRecord(raw: unknown): ProjectRecord | null {
   }
   if (
     typeof raw.projectId !== "string" ||
-    typeof raw.canonicalRoot !== "string"
+    typeof raw.canonicalRoot !== "string" ||
+    typeof raw.lastOpenedAt !== "string" ||
+    typeof raw.updatedAt !== "string"
   ) {
     return null;
   }
@@ -239,7 +241,9 @@ function parseDraftRecord(raw: unknown): DraftRecord | null {
   }
   if (
     typeof raw.draftId !== "string" ||
-    typeof raw.projectId !== "string"
+    typeof raw.projectId !== "string" ||
+    typeof raw.createdAt !== "string" ||
+    typeof raw.updatedAt !== "string"
   ) {
     return null;
   }
