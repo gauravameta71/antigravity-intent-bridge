@@ -27,6 +27,7 @@ import {
   IconSend,
   IconShield,
 } from "./Icons";
+import { PromptPreview } from "./PromptPreview";
 
 const QUICK_STARTERS = [
   {
@@ -194,6 +195,7 @@ export function TranslateTab({
 }: TranslateTabProps) {
   const [includeFiles, setIncludeFiles] = useState(true);
   const [showAllFiles, setShowAllFiles] = useState(false);
+  const [isEditingPrompt, setIsEditingPrompt] = useState(false);
   const [bindPath, setBindPath] = useState("");
   const [bindError, setBindError] = useState<string | null>(null);
   const [binding, setBinding] = useState(false);
@@ -206,6 +208,7 @@ export function TranslateTab({
 
   useEffect(() => {
     setShowAllFiles(false);
+    setIsEditingPrompt(false);
   }, [draft?.draftId]);
 
   const isInFlight =
@@ -245,14 +248,15 @@ export function TranslateTab({
     el.style.height = `${Math.min(140, Math.max(42, el.scrollHeight))}px`;
   }, [composerText]);
 
-  // Auto-size senior prompt textarea
+  // Auto-size senior prompt textarea when editing
   const seniorText = draft?.result?.seniorPrompt ?? "";
   useEffect(() => {
+    if (!isEditingPrompt) return;
     const el = seniorRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(280, Math.max(112, el.scrollHeight))}px`;
-  }, [seniorText, draft?.draftId]);
+    el.style.height = `${Math.min(320, Math.max(140, el.scrollHeight))}px`;
+  }, [seniorText, draft?.draftId, isEditingPrompt]);
 
   const changedItems = useMemo(() => {
     if (!delta) return [];
@@ -853,8 +857,8 @@ export function TranslateTab({
               {readyResult.understoodSummary}
             </div>
 
-            {/* Hero editable prompt */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {/* Hero formatted prompt with 1-click Edit toggle */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
               <div className="ib-row-between">
                 <div className="ib-row" style={{ gap: 6 }}>
                   <span className="ib-section-label">Ready prompt</span>
@@ -862,25 +866,48 @@ export function TranslateTab({
                     {seniorWordCount.toLocaleString()}w
                   </span>
                 </div>
-                <label className="ib-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={includeFiles}
-                    onChange={(event) => setIncludeFiles(event.target.checked)}
-                  />
-                  <span>Include file list</span>
-                </label>
+                <div className="ib-row" style={{ gap: 8 }}>
+                  <label className="ib-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={includeFiles}
+                      onChange={(event) => setIncludeFiles(event.target.checked)}
+                    />
+                    <span>Include file list</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="ib-btn ib-btn--ghost ib-btn--xs"
+                    onClick={() => {
+                      if (isEditingPrompt) {
+                        void onFlushSeniorPrompt();
+                        setIsEditingPrompt(false);
+                      } else {
+                        setIsEditingPrompt(true);
+                        window.requestAnimationFrame(() =>
+                          seniorRef.current?.focus(),
+                        );
+                      }
+                    }}
+                  >
+                    {isEditingPrompt ? "Done" : "Edit"}
+                  </button>
+                </div>
               </div>
-              <textarea
-                ref={seniorRef}
-                className="ib-textarea ib-textarea--prompt"
-                aria-label="Senior-level prompt"
-                value={readyResult.seniorPrompt}
-                onChange={(event) =>
-                  onSeniorPromptEdit(draft.draftId, event.target.value)
-                }
-                onBlur={() => void onFlushSeniorPrompt()}
-              />
+              {isEditingPrompt ? (
+                <textarea
+                  ref={seniorRef}
+                  className="ib-textarea ib-textarea--prompt"
+                  aria-label="Senior-level prompt"
+                  value={readyResult.seniorPrompt}
+                  onChange={(event) =>
+                    onSeniorPromptEdit(draft.draftId, event.target.value)
+                  }
+                  onBlur={() => void onFlushSeniorPrompt()}
+                />
+              ) : (
+                <PromptPreview markdown={readyResult.seniorPrompt} />
+              )}
             </div>
 
             {/* Primary Action Bar — immediately reachable with zero scrolling */}

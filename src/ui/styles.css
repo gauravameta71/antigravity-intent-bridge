@@ -687,6 +687,120 @@ summary:focus-visible {
   outline: none;
 }
 
+/* Formatted Ready Prompt Preview */
+.ib-prompt-preview {
+  padding: 13px 15px;
+  border-radius: var(--ib-radius-md);
+  border: 1px solid var(--ib-border-soft);
+  background: var(--ib-bg);
+  color: var(--ib-fg);
+  font-size: 13px;
+  line-height: 1.58;
+  max-height: 320px;
+  overflow-y: auto;
+  word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: text;
+}
+
+.ib-md-h1 {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ib-fg);
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+.ib-md-h2 {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ib-fg);
+  line-height: 1.35;
+  margin-top: 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--ib-border-soft);
+}
+
+.ib-md-h3 {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ib-fg-muted);
+  line-height: 1.35;
+  margin-top: 4px;
+}
+
+.ib-prompt-preview > .ib-md-h1:first-child,
+.ib-prompt-preview > .ib-md-h2:first-child,
+.ib-prompt-preview > .ib-md-h3:first-child {
+  margin-top: 0;
+}
+
+.ib-md-p {
+  margin: 0;
+  color: var(--ib-fg);
+}
+
+.ib-md-ul,
+.ib-md-ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ib-md-li {
+  color: var(--ib-fg);
+  padding-left: 2px;
+}
+
+.ib-md-li--nested {
+  margin-left: 14px;
+  color: var(--ib-fg-muted);
+}
+
+.ib-md-strong {
+  font-weight: 600;
+  color: var(--ib-fg);
+}
+
+.ib-md-em {
+  font-style: italic;
+}
+
+.ib-md-code {
+  font-family: var(--ib-font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--ib-surface-elev);
+  border: 1px solid var(--ib-border-soft);
+  color: var(--ib-accent-fg);
+}
+
+.ib-md-pre {
+  margin: 2px 0;
+  padding: 9px 11px;
+  border-radius: var(--ib-radius-sm);
+  border: 1px solid var(--ib-border-soft);
+  background: var(--ib-surface);
+  font-family: var(--ib-font-mono);
+  font-size: 11.5px;
+  line-height: 1.48;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ib-md-hr {
+  height: 1px;
+  background: var(--ib-border-soft);
+  margin: 4px 0;
+}
+
 .ib-select {
   width: auto;
   padding: 4px 8px;
