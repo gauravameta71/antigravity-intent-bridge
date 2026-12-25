@@ -279,11 +279,9 @@ function readJsonSafe<T>(
   let rawText: string;
   try {
     rawText = fs.readFileSync(filePath, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
-    }
-    backupCorruptFile(filePath);
+  } catch {
+    // Never quarantine healthy files on ENOENT or transient I/O errors
+    // (e.g., EBUSY, EAGAIN, EMFILE, EACCES).
     return null;
   }
 

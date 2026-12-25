@@ -137,12 +137,24 @@ function tryRealpath(targetPath: string): string {
   }
 }
 
+const IS_CASE_INSENSITIVE_FS =
+  process.platform === "darwin" || process.platform === "win32";
+
+function normalizeForComparison(targetPath: string): string {
+  return IS_CASE_INSENSITIVE_FS ? targetPath.toLowerCase() : targetPath;
+}
+
 function isWithinOrEqual(candidate: string, base: string): boolean {
-  const baseRoot = path.parse(base).root;
-  if (base === baseRoot) {
-    return candidate === base || candidate.startsWith(base);
+  const normCandidate = normalizeForComparison(candidate);
+  const normBase = normalizeForComparison(base);
+  const baseRoot = normalizeForComparison(path.parse(base).root);
+  if (normBase === baseRoot) {
+    return normCandidate === normBase || normCandidate.startsWith(normBase);
   }
-  return candidate === base || candidate.startsWith(base + path.sep);
+  return (
+    normCandidate === normBase ||
+    normCandidate.startsWith(normBase + path.sep)
+  );
 }
 
 export function isSecretPath(relPath: string): boolean {
@@ -229,19 +241,28 @@ export function validateProjectRoot(rawPath: string): string {
   }
 
   const filesystemRoot = path.parse(canonical).root;
-  if (canonical === filesystemRoot) {
+  if (
+    normalizeForComparison(canonical) === normalizeForComparison(filesystemRoot)
+  ) {
     throw new Error("Refusing to watch the filesystem root directory.");
   }
 
   const canonicalHome = tryRealpath(os.homedir());
-  if (canonical === canonicalHome) {
+  if (
+    normalizeForComparison(canonical) === normalizeForComparison(canonicalHome)
+  ) {
     throw new Error("Refusing to watch the home directory directly.");
   }
 
-  const canonicalGeminiConfig = tryRealpath(
-    path.join(os.homedir(), ".gemini", "config"),
-  );
-  if (isWithinOrEqual(canonical, canonicalGeminiConfig)) {
+  const geminiConfigCandidates = [
+    tryRealpath(path.join(os.homedir(), ".gemini", "config")),
+    path.resolve(canonicalHome, ".gemini", "config"),
+  ];
+  if (
+    geminiConfigCandidates.some((configDir) =>
+      isWithinOrEqual(canonical, configDir),
+    )
+  ) {
     throw new Error("Refusing to watch ~/.gemini/config or its subdirectories.");
   }
 

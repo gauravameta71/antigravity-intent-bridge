@@ -222,3 +222,24 @@ test("verifyChildPath prevents traversal and symlink escapes", (t) => {
   assert.equal(missing.exists, false);
   assert.equal(missing.resolved, path.resolve(fs.realpathSync(projectRoot), "src/not-created-yet.ts"));
 });
+
+test("validateProjectRoot rejects case-variant $HOME on case-insensitive filesystems", () => {
+  if (process.platform !== "darwin" && process.platform !== "win32") {
+    return;
+  }
+  const home = os.homedir();
+  const upperHome = home.toUpperCase();
+  if (upperHome !== home && fs.existsSync(upperHome)) {
+    assert.throws(
+      () => validateProjectRoot(upperHome),
+      /home|sensitive|forbidden|disallowed/i,
+    );
+  }
+  const geminiConfigUpper = path.join(home, ".GEMINI", "CONFIG");
+  if (fs.existsSync(geminiConfigUpper)) {
+    assert.throws(
+      () => validateProjectRoot(geminiConfigUpper),
+      /gemini|config|sensitive|forbidden|disallowed/i,
+    );
+  }
+});

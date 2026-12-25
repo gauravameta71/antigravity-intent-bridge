@@ -102,7 +102,16 @@ export function ContextTab({
     }
   }
 
-  const recentFeed = activeProject?.changeFeed.slice(0, 20) ?? [];
+  const recentFeed = [...(activeProject?.changeFeed ?? [])]
+    .sort((a, b) => {
+      const ta = Date.parse(a.timestamp);
+      const tb = Date.parse(b.timestamp);
+      if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+        return tb - ta;
+      }
+      return 0;
+    })
+    .slice(0, 20);
 
   return (
     <div className="ib-main">

@@ -137,7 +137,11 @@ export function App() {
   );
   const [promptCacheVersion, setPromptCacheVersion] = useState(0);
 
-  const pendingToolProjectIdRef = useRef<string | null>(null);
+  const [toolProjectRequest, setToolProjectRequest] = useState<{
+    projectId: string;
+    seq: number;
+  } | null>(null);
+  const toolProjectSeqRef = useRef(0);
   const pendingInitialPromptRef = useRef<string | null>(null);
   const prefsSeededRef = useRef(false);
   const inMemoryPromptsRef = useRef<Map<string, InMemoryPromptBundle>>(
@@ -176,7 +180,11 @@ export function App() {
           );
         }
         if (typeof structured.projectId === "string" && structured.projectId) {
-          pendingToolProjectIdRef.current = structured.projectId;
+          toolProjectSeqRef.current += 1;
+          setToolProjectRequest({
+            projectId: structured.projectId,
+            seq: toolProjectSeqRef.current,
+          });
         }
       };
 
@@ -339,21 +347,57 @@ export function App() {
     [applyWorkspacePayload, loadGlossaryEntries],
   );
 
+  const initialLoadedRef = useRef(false);
+  const lastAppliedToolSeqRef = useRef(0);
+
   useEffect(() => {
     if (!app || !isConnected) return;
     if (!canCallTools) {
       setLoadingInitial(false);
       return;
     }
-    const targetProjectId = pendingToolProjectIdRef.current ?? undefined;
-    pendingToolProjectIdRef.current = null;
     if (pendingInitialPromptRef.current) {
       const prompt = pendingInitialPromptRef.current;
       pendingInitialPromptRef.current = null;
       setComposerText((prev) => (prev.trim() ? prev : prompt));
     }
-    void loadWorkspace(app, targetProjectId, { syncDraft: true });
-  }, [app, isConnected, canCallTools, loadWorkspace]);
+
+    const hasNewToolProject =
+      toolProjectRequest !== null &&
+      toolProjectRequest.seq !== lastAppliedToolSeqRef.current;
+
+    if (!initialLoadedRef.current) {
+      initialLoadedRef.current = true;
+      if (hasNewToolProject) {
+        lastAppliedToolSeqRef.current = toolProjectRequest.seq;
+      }
+      void loadWorkspace(app, toolProjectRequest?.projectId, {
+        syncDraft: true,
+      });
+      return;
+    }
+
+    if (hasNewToolProject) {
+      lastAppliedToolSeqRef.current = toolProjectRequest.seq;
+      void flushSeniorPrompt().finally(() => {
+        setCrossWorkspaceNote(null);
+        setGoldfishError(null);
+        setReplyToDraftId(null);
+        setSavedMappingKeys(new Set());
+        setFeedbackBanner(null);
+        void loadWorkspace(app, toolProjectRequest.projectId, {
+          syncDraft: true,
+        });
+      });
+    }
+  }, [
+    app,
+    isConnected,
+    canCallTools,
+    toolProjectRequest,
+    loadWorkspace,
+    flushSeniorPrompt,
+  ]);
 
   const runDeepGoldfish = useCallback(
     async (draftId: string, options?: { manual?: boolean }) => {

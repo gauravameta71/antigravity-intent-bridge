@@ -90,17 +90,28 @@ function isDisallowedPath(relPath: string): boolean {
   );
 }
 
+const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "diff.external=",
+];
+
 async function runGit(
   projectRoot: string,
   args: string[],
   allowMaxBufferFallback = false,
 ): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync("git", args, {
-      cwd: projectRoot,
-      maxBuffer: MAX_GIT_BUFFER_BYTES,
-      encoding: "utf8",
-    });
+    const { stdout } = await execFileAsync(
+      "git",
+      [...SAFE_GIT_CONFIG_ARGS, ...args],
+      {
+        cwd: projectRoot,
+        maxBuffer: MAX_GIT_BUFFER_BYTES,
+        encoding: "utf8",
+      },
+    );
     return stdout;
   } catch (err) {
     if (allowMaxBufferFallback && err && typeof err === "object") {
@@ -494,6 +505,8 @@ export async function readGitSnapshot(projectRoot: string): Promise<GitSnapshot>
           "-c",
           "core.quotepath=false",
           "diff",
+          "--no-ext-diff",
+          "--no-textconv",
           "HEAD",
           "--",
           ".",
@@ -509,6 +522,8 @@ export async function readGitSnapshot(projectRoot: string): Promise<GitSnapshot>
           "-c",
           "core.quotepath=false",
           "diff",
+          "--no-ext-diff",
+          "--no-textconv",
           "--cached",
           "--",
           ".",
@@ -522,6 +537,8 @@ export async function readGitSnapshot(projectRoot: string): Promise<GitSnapshot>
           "-c",
           "core.quotepath=false",
           "diff",
+          "--no-ext-diff",
+          "--no-textconv",
           "--",
           ".",
           ...DIFF_EXCLUDE_PATHSPECS,

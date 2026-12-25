@@ -442,3 +442,34 @@ test("schema-corrupt project and draft JSON files missing or mistyped timestamps
   assert.ok(draftFiles.some((n) => /^missing-draft-ts\.json\.corrupt-\d+/.test(n)));
   assert.ok(draftFiles.some((n) => /^bad-draft-ts\.json\.corrupt-\d+/.test(n)));
 });
+
+test("transient read errors do not quarantine healthy JSON files as corrupt", (t) => {
+  if (process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0)) {
+    return;
+  }
+  const tmpDir = makeTempDir(t, "intent-bridge-storage-transient-");
+  const store = new Store(tmpDir);
+  const projId = computeProjectId("/tmp/transient-proj");
+  const project = makeProject(projId, "/tmp/transient-proj", "2026-12-25T10:00:00.000Z");
+  store.saveProject(project);
+
+  const projectFile = path.join(tmpDir, "projects", `${projId}.json`);
+  fs.chmodSync(projectFile, 0o000);
+  t.after(() => {
+    if (fs.existsSync(projectFile)) {
+      fs.chmodSync(projectFile, 0o644);
+    }
+  });
+
+  assert.equal(store.getProject(projId), null);
+  assert.equal(fs.existsSync(projectFile), true);
+  const files = fs.readdirSync(path.join(tmpDir, "projects"));
+  assert.equal(
+    files.some((n) => n.includes(".corrupt-")),
+    false,
+    "Unreadable file must not be renamed to .corrupt-*",
+  );
+
+  fs.chmodSync(projectFile, 0o644);
+  assert.deepEqual(store.getProject(projId), project);
+});

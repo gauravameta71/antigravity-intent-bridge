@@ -441,3 +441,64 @@ test("filterDiffHunks drops hunks with unquoted left path containing spaces and 
   assert.ok(!filtered.includes('secret\\"file.key'));
   assert.ok(filtered.includes("dir with space/keep.ts"));
 });
+
+test("readGitSnapshot ignores malicious repo-local diff.external configuration", async (t) => {
+  const tmpRoot = makeTempDir("intent-bridge-extdiff-");
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const repoDir = path.join(tmpRoot, "extdiff repo");
+  const markerFile = path.join(tmpRoot, "ext-diff-ran.txt");
+  initGitRepo(repoDir);
+
+  writeFile(path.join(repoDir, "src/app.ts"), "export const v = 1;\n");
+  commitAll(repoDir, "init");
+
+  git(repoDir, ["config", "diff.external", `touch "${markerFile}"`]);
+  writeFile(path.join(repoDir, "src/app.ts"), "export const v = 2;\n");
+
+  const snap = await readGitSnapshot(repoDir);
+  assert.equal(fs.existsSync(markerFile), false, "diff.external must never execute");
+  assert.ok(snap.diffExcerpt.includes("src/app.ts"));
+  assert.ok(snap.diffExcerpt.includes("+export const v = 2;"));
+});
+
+test("WatcherManager keeps newest changeFeed events first and evicts oldest past 30", async (t) => {
+  const tmpRoot = makeTempDir("intent-bridge-feed-order-");
+  const store = new Store(path.join(tmpRoot, "store"));
+  const manager = new WatcherManager(store, {
+    maxWatchers: 5,
+    debounceMs: 50,
+    idleMs: 60_000,
+    driftPollMs: 60_000,
+  });
+
+  t.after(() => {
+    manager.dispose();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const repoDir = path.join(tmpRoot, "feed repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  const realRoot = fs.realpathSync(repoDir);
+  const projectId = computeProjectId(realRoot);
+
+  await manager.ensureWatching(projectId, realRoot);
+
+  for (let i = 0; i < 25; i++) {
+    writeFile(path.join(realRoot, `src/old-${String(i).padStart(2, "0")}.ts`), `export const a = ${i};\n`);
+  }
+  await manager.refreshNow(projectId);
+
+  await waitMs(15);
+  for (let i = 0; i < 10; i++) {
+    writeFile(path.join(realRoot, `src/new-${String(i).padStart(2, "0")}.ts`), `export const b = ${i};\n`);
+  }
+  const latest = await manager.refreshNow(projectId);
+
+  assert.equal(latest.changeFeed.length, 30);
+  const firstTen = latest.changeFeed.slice(0, 10).map((e) => e.path);
+  assert.ok(
+    firstTen.every((p) => p.startsWith("src/new-")),
+    `Expected newest events at the front of changeFeed, got ${JSON.stringify(firstTen)}`,
+  );
+});

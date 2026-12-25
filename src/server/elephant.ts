@@ -586,7 +586,7 @@ export class WatcherManager {
       const git = await readGitSnapshot(realRoot);
       const fingerprints = buildFileFingerprintMap(realRoot);
 
-      const changeFeed = existing ? existing.changeFeed.slice(-MAX_CHANGE_FEED) : [];
+      const changeFeed = existing ? existing.changeFeed.slice(0, MAX_CHANGE_FEED) : [];
       const record: ProjectRecord = {
         projectId,
         canonicalRoot: realRoot,
@@ -640,7 +640,7 @@ export class WatcherManager {
           now,
         );
         if (newEvents.length > 0) {
-          changeFeed = [...changeFeed, ...newEvents].slice(-MAX_CHANGE_FEED);
+          changeFeed = [...newEvents, ...changeFeed].slice(0, MAX_CHANGE_FEED);
         }
         entry.lastFingerprints = currFingerprints;
         entry.lastHead = git.head;
@@ -648,7 +648,7 @@ export class WatcherManager {
           this.touchEntry(entry);
         }
       } else {
-        changeFeed = changeFeed.slice(-MAX_CHANGE_FEED);
+        changeFeed = changeFeed.slice(0, MAX_CHANGE_FEED);
       }
 
       const record: ProjectRecord = {
@@ -707,13 +707,13 @@ export class WatcherManager {
       if (entry) {
         const newEvents = diffFingerprints(entry.lastFingerprints, files, now);
         if (newEvents.length > 0) {
-          changeFeed = [...changeFeed, ...newEvents].slice(-MAX_CHANGE_FEED);
+          changeFeed = [...newEvents, ...changeFeed].slice(0, MAX_CHANGE_FEED);
         }
         entry.lastFingerprints = files;
         entry.lastHead = git.head;
         this.touchEntry(entry);
       } else {
-        changeFeed = changeFeed.slice(-MAX_CHANGE_FEED);
+        changeFeed = changeFeed.slice(0, MAX_CHANGE_FEED);
       }
 
       const updated: ProjectRecord = {
