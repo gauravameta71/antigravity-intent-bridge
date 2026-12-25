@@ -1,27 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="ib-span" x1="20" y1="74" x2="108" y2="34" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2563EB" />
-      <stop offset="100%" stop-color="#0EA5E9" />
+    <linearGradient id="bg" x1="64" y1="4" x2="64" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EFF6FF" />
+      <stop offset="100%" stop-color="#DBEAFE" />
     </linearGradient>
-    <linearGradient id="ib-pier" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#38BDF8" />
+    <linearGradient id="arch" x1="24" y1="30" x2="104" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
       <stop offset="100%" stop-color="#1D4ED8" />
     </linearGradient>
   </defs>
-  <!-- Left pier: rough prompt -->
-  <rect x="16" y="66" width="18" height="44" rx="6" fill="#475569" stroke="#94A3B8" stroke-width="2" />
-  <circle cx="25" cy="52" r="8" fill="#64748B" stroke="#E2E8F0" stroke-width="2" />
-  <!-- Right pier: structured engineering spec -->
-  <rect x="94" y="42" width="18" height="68" rx="6" fill="url(#ib-pier)" stroke="#BAE6FD" stroke-width="2" />
-  <rect x="99" y="54" width="8" height="3" rx="1.5" fill="#F8FAFC" />
-  <rect x="99" y="62" width="8" height="3" rx="1.5" fill="#F8FAFC" />
-  <rect x="99" y="70" width="8" height="3" rx="1.5" fill="#F8FAFC" />
-  <!-- Sweeping bridge arc connecting rough intent to precision -->
-  <path d="M25 84 C44 26, 80 26, 103 52" stroke="url(#ib-span)" stroke-width="11" stroke-linecap="round" />
-  <!-- Crisp lower span rail -->
-  <path d="M34 86 H94" stroke="#0EA5E9" stroke-width="4.5" stroke-linecap="round" opacity="0.85" />
-  <!-- Center translation arrow / diamond node -->
-  <path d="M64 26 L75 37 L64 48 L53 37 Z" fill="#F8FAFC" stroke="#1D4ED8" stroke-width="3" stroke-linejoin="round" />
-  <circle cx="64" cy="37" r="3.5" fill="#0EA5E9" />
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#BFDBFE" stroke-width="3" />
+  <g transform="translate(26, 26) scale(3.1667)" stroke="url(#arch)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 18V12C3 7.58 7.03 4 12 4C16.97 4 21 7.58 21 12V18" />
+    <path d="M7 18V13C7 10.24 9.24 8 12 8C14.76 8 17 10.24 17 13V18" />
+    <line x1="2" y1="18" x2="22" y2="18" />
+  </g>
 </svg>
