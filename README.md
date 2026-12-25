@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="Intent Bridge Logo" width="84" height="84" />
+  <img src="assets/logo-mark.svg" alt="Intent Bridge Logo" width="84" height="84" />
   <h1>Intent Bridge</h1>
   <p>
     <strong>Build like a senior engineer. Think like yourself.</strong><br />
