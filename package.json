@@ -1,0 +1,32 @@
+{
+  "name": "intent-bridge",
+  "version": "0.1.0",
+  "description": "Side-pane senior-engineer prompt translator MCP App plugin for Antigravity.",
+  "type": "module",
+  "scripts": {
+    "build:server": "node scripts/build-server.mjs",
+    "build:ui": "vite build",
+    "build": "npm run build:server && npm run build:ui",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "install-plugin": "npm run build && node scripts/install-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

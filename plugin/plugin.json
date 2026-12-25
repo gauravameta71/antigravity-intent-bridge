@@ -1,0 +1,12 @@
+{
+  "name": "intent-bridge",
+  "displayName": "Intent Bridge",
+  "version": "0.1.0",
+  "description": "Side-pane senior-engineer prompt translator that watches your project, decodes typos and rough prompts, and runs EGM Goldfish clarity checks with zero external API keys.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Intent Bridge for this project",
+    "Translate my rough idea into a senior-level engineering prompt",
+    "Set up Intent Bridge context for this repo"
+  ]
+}
