@@ -1,136 +1,198 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  applyDocumentTheme,
+  applyHostStyleVariables,
   useApp,
   useHostStyles,
   type App as McpApp,
 } from "@modelcontextprotocol/ext-apps/react";
+import type {
+  GlossaryEntry,
+  GoldfishMode,
+  Preferences,
+  SuggestedGlossaryEntry,
+  TranslationDepth,
+  UiDraftRecord,
+  UpsertGlossaryInput,
+  WorkspaceState,
+} from "../shared/types";
+import { DEFAULT_PREFERENCES } from "../shared/types";
+import {
+  attachContextPill,
+  attachDraftConversation,
+  cancelTranslation,
+  copyToClipboard,
+  deleteGlossaryEntry,
+  formatOutgoingPrompt,
+  getHostCapabilitiesSummary,
+  getTranslationStatus,
+  getWorkspaceState,
+  listGlossary,
+  openFileInSidePane,
+  prepareGoldfishAudit,
+  prepareTranslation,
+  refreshProjectScan,
+  savePreferences,
+  saveProductContext,
+  selectProject,
+  sendBackgroundPrompt,
+  sendRawFallbackToChat,
+  sendToActiveChat,
+  updateDraftText,
+  upsertGlossaryEntry,
+} from "./api";
+import { ContextTab } from "./components/ContextTab";
+import { GlossaryTab } from "./components/GlossaryTab";
+import { HeaderBar, type TabId } from "./components/HeaderBar";
+import { HistoryTab } from "./components/HistoryTab";
+import { TranslateTab } from "./components/TranslateTab";
 
-interface CallbackRecord {
-  note: string;
-  receivedAt: string;
+const POLL_FAST_MS = 1200;
+const POLL_SLOW_MS = 2500;
+const POLL_BACKOFF_AFTER_MS = 15000;
+const EDIT_DEBOUNCE_MS = 500;
+
+interface InMemoryPromptBundle {
+  translatorPrompt?: string;
+  fallbackPrompt?: string;
 }
 
-interface SpikeStatus {
-  hasLsAddress: boolean;
-  hasCsrfToken: boolean;
-  lastCallback: CallbackRecord | null;
-  expectedTokenSet?: boolean;
+interface FeedbackBanner {
+  tone: "ok" | "warn" | "info" | "error";
+  text: string;
 }
 
-interface SpikePrepareResult {
-  token: string;
-  promptText: string;
-  hasLsAddress: boolean;
-  hasCsrfToken: boolean;
-}
-
-function asStatus(raw: unknown): SpikeStatus | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  if (
-    typeof obj.hasLsAddress !== "boolean" ||
-    typeof obj.hasCsrfToken !== "boolean"
-  ) {
-    return null;
-  }
-  const cb = obj.lastCallback;
-  const lastCallback: CallbackRecord | null =
-    cb &&
-    typeof cb === "object" &&
-    typeof (cb as Record<string, unknown>).note === "string" &&
-    typeof (cb as Record<string, unknown>).receivedAt === "string"
-      ? {
-          note: (cb as Record<string, unknown>).note as string,
-          receivedAt: (cb as Record<string, unknown>).receivedAt as string,
-        }
-      : null;
-  return {
-    hasLsAddress: obj.hasLsAddress,
-    hasCsrfToken: obj.hasCsrfToken,
-    lastCallback,
-    expectedTokenSet:
-      typeof obj.expectedTokenSet === "boolean"
-        ? obj.expectedTokenSet
-        : undefined,
-  };
-}
-
-function extractConversationId(result: Record<string, unknown>): string | null {
-  const meta = result._meta;
-  if (!meta || typeof meta !== "object") return null;
-  const agyMeta = (meta as Record<string, unknown>)[
-    "com.google.antigravity/message"
-  ];
-  if (!agyMeta || typeof agyMeta !== "object") return null;
-  const id = (agyMeta as Record<string, unknown>).conversationId;
-  return typeof id === "string" && id.length > 0 ? id : null;
-}
-
-function StatusRow({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: string;
-  tone: "ok" | "warn" | "neutral";
-}) {
-  const color =
-    tone === "ok"
-      ? "var(--color-text-success, #15803d)"
-      : tone === "warn"
-        ? "var(--color-text-warning, #b45309)"
-        : "var(--color-text-primary, #1f1f1f)";
+function isInFlightStatus(status: UiDraftRecord["status"]): boolean {
   return (
-    <div
-      style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        padding: "8px 10px",
-        borderRadius: 6,
-        background: "var(--color-background-secondary, rgba(128,128,128,0.1))",
-        border: "1px solid var(--color-border-primary, rgba(128,128,128,0.2))",
-        gap: 12,
-      }}
-    >
-      <span
-        style={{
-          fontSize: 12,
-          color: "var(--color-text-secondary, #666)",
-        }}
-      >
-        {label}
-      </span>
-      <span
-        style={{
-          fontSize: 12,
-          fontWeight: 600,
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          color,
-        }}
-      >
-        {value}
-      </span>
-    </div>
+    status === "pending" ||
+    status === "translating" ||
+    status === "goldfish_pending"
   );
 }
 
-export function App() {
-  const [status, setStatus] = useState<SpikeStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [log, setLog] = useState<string>("Idle. Waiting for spike run.");
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [appError, setAppError] = useState<string | null>(null);
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
 
-  const { app, isConnected, error } = useApp({
-    appInfo: { name: "Intent Bridge Spike", version: "0.1.0" },
+function mappingKey(entry: SuggestedGlossaryEntry): string {
+  return `${entry.kind}:${entry.rawPhrase.trim().toLowerCase()}`;
+}
+
+function buildClientFallbackPrompt(draft: UiDraftRecord): string {
+  const changed = Array.from(
+    new Set([
+      ...draft.delta.modifiedFiles,
+      ...draft.delta.addedFiles,
+      ...draft.delta.dirtyFiles,
+    ]),
+  ).slice(0, 12);
+  const lines = [
+    draft.rawText.trim(),
+    "",
+    `Project root: ${draft.projectRoot}`,
+  ];
+  if (changed.length > 0) {
+    lines.push(`Recent changed files: ${changed.join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+function applyContextStyles(ctx: ReturnType<McpApp["getHostContext"]>): void {
+  if (!ctx) return;
+  if (ctx.theme === "light" || ctx.theme === "dark") {
+    applyDocumentTheme(ctx.theme);
+  }
+  if (ctx.styles?.variables) {
+    applyHostStyleVariables(ctx.styles.variables);
+  }
+}
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabId>("translate");
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [draft, setDraft] = useState<UiDraftRecord | null>(null);
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const [composerText, setComposerText] = useState("");
+  const [depth, setDepth] = useState<TranslationDepth>(
+    DEFAULT_PREFERENCES.defaultDepth,
+  );
+  const [goldfishMode, setGoldfishMode] = useState<GoldfishMode>(
+    DEFAULT_PREFERENCES.defaultGoldfishMode,
+  );
+  const [replyToDraftId, setReplyToDraftId] = useState<string | null>(null);
+  const [crossWorkspaceNote, setCrossWorkspaceNote] = useState<string | null>(
+    null,
+  );
+  const [isDispatching, setIsDispatching] = useState(false);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [appError, setAppError] = useState<string | null>(null);
+  const [goldfishError, setGoldfishError] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<FeedbackBanner | null>(
+    null,
+  );
+  const [savedMappingKeys, setSavedMappingKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [promptCacheVersion, setPromptCacheVersion] = useState(0);
+
+  const pendingToolProjectIdRef = useRef<string | null>(null);
+  const pendingInitialPromptRef = useRef<string | null>(null);
+  const prefsSeededRef = useRef(false);
+  const inMemoryPromptsRef = useRef<Map<string, InMemoryPromptBundle>>(
+    new Map(),
+  );
+  const goldfishDispatchedRef = useRef<Set<string>>(new Set());
+  const editTimerRef = useRef<number | null>(null);
+  const pendingEditRef = useRef<{ draftId: string; text: string } | null>(null);
+  const appRef = useRef<McpApp | null>(null);
+
+  const { app, isConnected, error: connectError } = useApp({
+    appInfo: { name: "Intent Bridge", version: "0.1.0" },
     capabilities: {},
     onAppCreated: (createdApp) => {
-      createdApp.ontoolresult = (result) => {
-        const parsed = asStatus(result.structuredContent);
-        if (parsed) setStatus(parsed);
+      appRef.current = createdApp;
+
+      createdApp.ontoolinput = (input) => {
+        const args = asRecord(input.arguments);
+        if (!args) return;
+        if (typeof args.initialPrompt === "string" && args.initialPrompt.trim()) {
+          pendingInitialPromptRef.current = args.initialPrompt;
+          setComposerText((prev) => (prev.trim() ? prev : args.initialPrompt as string));
+        }
       };
+
+      createdApp.ontoolresult = (result) => {
+        const structured = asRecord(result.structuredContent);
+        if (!structured) return;
+        if (
+          typeof structured.initialPrompt === "string" &&
+          structured.initialPrompt.trim()
+        ) {
+          pendingInitialPromptRef.current = structured.initialPrompt;
+          setComposerText((prev) =>
+            prev.trim() ? prev : (structured.initialPrompt as string),
+          );
+        }
+        if (typeof structured.projectId === "string" && structured.projectId) {
+          pendingToolProjectIdRef.current = structured.projectId;
+        }
+      };
+
+      createdApp.ontoolcancelled = (params) => {
+        setFeedbackBanner({
+          tone: "warn",
+          text: params.reason
+            ? `Tool call cancelled: ${params.reason}`
+            : "Tool call cancelled.",
+        });
+      };
+
+      createdApp.onhostcontextchanged = (ctx) => {
+        applyContextStyles(ctx);
+      };
+
       createdApp.onerror = (err) => {
         setAppError(err.message);
       };
@@ -139,309 +201,825 @@ export function App() {
 
   useHostStyles(app, app?.getHostContext());
 
-  const refreshStatus = useCallback(async (client: McpApp) => {
-    try {
-      const res = await client.callServerTool({
-        name: "spike_status",
-        arguments: {},
-      });
-      const parsed = asStatus(res.structuredContent);
-      if (parsed) setStatus(parsed);
-    } catch (err) {
-      setAppError(err instanceof Error ? err.message : String(err));
+  useEffect(() => {
+    if (!app || !isConnected) return;
+    applyContextStyles(app.getHostContext());
+  }, [app, isConnected]);
+
+  const { canCallTools, canSendMessage, canUpdateContext } =
+    getHostCapabilitiesSummary(app, isConnected);
+
+  const preferences: Preferences = workspace?.preferences ?? DEFAULT_PREFERENCES;
+  const activeProject = workspace?.activeProject ?? null;
+
+  const flushSeniorPrompt = useCallback(async (): Promise<string | null> => {
+    if (editTimerRef.current !== null) {
+      window.clearTimeout(editTimerRef.current);
+      editTimerRef.current = null;
     }
+    const pending = pendingEditRef.current;
+    if (!pending) {
+      return draft?.result?.seniorPrompt ?? null;
+    }
+    pendingEditRef.current = null;
+    const client = appRef.current;
+    if (!client || !client.getHostCapabilities()?.serverTools) {
+      return pending.text;
+    }
+    const trimmed = pending.text.trim();
+    if (!trimmed) {
+      return pending.text;
+    }
+    try {
+      await updateDraftText(client, pending.draftId, trimmed);
+    } catch (err) {
+      setFeedbackBanner({
+        tone: "error",
+        text: `Could not save draft edit: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      });
+    }
+    return trimmed;
+  }, [draft?.result?.seniorPrompt]);
+
+  useEffect(() => {
+    return () => {
+      if (editTimerRef.current !== null) {
+        window.clearTimeout(editTimerRef.current);
+      }
+      const pending = pendingEditRef.current;
+      const client = appRef.current;
+      if (
+        pending &&
+        pending.text.trim() &&
+        client?.getHostCapabilities()?.serverTools
+      ) {
+        void updateDraftText(client, pending.draftId, pending.text.trim()).catch(
+          () => {
+            // Best-effort flush on unmount.
+          },
+        );
+      }
+    };
   }, []);
+
+  const loadGlossaryEntries = useCallback(
+    async (client: McpApp, projectId?: string) => {
+      if (!client.getHostCapabilities()?.serverTools) return;
+      try {
+        const res = await listGlossary(client, projectId);
+        setGlossary(res.entries);
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: `Failed to load glossary: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        });
+      }
+    },
+    [],
+  );
+
+  const applyWorkspacePayload = useCallback(
+    (next: WorkspaceState, options?: { syncDraft?: boolean }) => {
+      setWorkspace(next);
+      if (!prefsSeededRef.current) {
+        setDepth(next.preferences.defaultDepth);
+        setGoldfishMode(next.preferences.defaultGoldfishMode);
+        prefsSeededRef.current = true;
+      }
+      if (options?.syncDraft !== false) {
+        setDraft((prev) => {
+          if (!next.latestDraft) return null;
+          if (
+            prev &&
+            prev.draftId === next.latestDraft.draftId &&
+            pendingEditRef.current?.draftId === prev.draftId &&
+            prev.result &&
+            next.latestDraft.result
+          ) {
+            return {
+              ...next.latestDraft,
+              result: {
+                ...next.latestDraft.result,
+                seniorPrompt: pendingEditRef.current.text,
+              },
+            };
+          }
+          return next.latestDraft;
+        });
+      }
+    },
+    [],
+  );
+
+  const loadWorkspace = useCallback(
+    async (
+      client: McpApp,
+      projectId?: string,
+      options?: { syncDraft?: boolean },
+    ) => {
+      if (!client.getHostCapabilities()?.serverTools) {
+        setLoadingInitial(false);
+        return;
+      }
+      try {
+        const state = await getWorkspaceState(client, projectId);
+        applyWorkspacePayload(state, options);
+        await loadGlossaryEntries(client, state.activeProject?.projectId);
+        setAppError(null);
+      } catch (err) {
+        setAppError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingInitial(false);
+      }
+    },
+    [applyWorkspacePayload, loadGlossaryEntries],
+  );
 
   useEffect(() => {
     if (!app || !isConnected) return;
-    void refreshStatus(app);
-    const id = window.setInterval(() => {
-      void refreshStatus(app);
-    }, 1500);
-    return () => window.clearInterval(id);
-  }, [app, isConnected, refreshStatus]);
-
-  const runSpike = useCallback(async () => {
-    if (!app) return;
-    setBusy(true);
-    setAppError(null);
-    setConversationId(null);
-    setLog("Preparing one-time spike token...");
-    try {
-      const prep = await app.callServerTool({
-        name: "spike_prepare",
-        arguments: {},
-      });
-      if (prep.isError) {
-        setLog("spike_prepare returned an error.");
-        return;
-      }
-      const data = prep.structuredContent as unknown as SpikePrepareResult;
-      if (!data?.promptText) {
-        setLog("spike_prepare did not return promptText.");
-        return;
-      }
-      setStatus((prev) => ({
-        hasLsAddress: data.hasLsAddress,
-        hasCsrfToken: data.hasCsrfToken,
-        lastCallback: prev?.lastCallback ?? null,
-        expectedTokenSet: true,
-      }));
-      setLog("Sending target:'new' message to host...");
-
-      const messageParams = {
-        role: "user" as const,
-        content: [{ type: "text" as const, text: data.promptText }],
-        _meta: {
-          "com.google.antigravity/message": { target: "new" },
-        },
-      } as unknown as Parameters<McpApp["sendMessage"]>[0];
-
-      const sendResult = await app.sendMessage(messageParams);
-      if (sendResult.isError) {
-        setLog("Host rejected sendMessage (isError: true).");
-        return;
-      }
-      const convId = extractConversationId(sendResult);
-      setConversationId(convId);
-      setLog(
-        convId
-          ? `Sent target:'new' conversation (${convId}). Waiting for spike_record callback...`
-          : "Sent target:'new' message. Waiting for spike_record callback...",
-      );
-      await refreshStatus(app);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setAppError(msg);
-      setLog(`Spike failed: ${msg}`);
-    } finally {
-      setBusy(false);
+    if (!canCallTools) {
+      setLoadingInitial(false);
+      return;
     }
-  }, [app, refreshStatus]);
+    const targetProjectId = pendingToolProjectIdRef.current ?? undefined;
+    pendingToolProjectIdRef.current = null;
+    if (pendingInitialPromptRef.current) {
+      const prompt = pendingInitialPromptRef.current;
+      pendingInitialPromptRef.current = null;
+      setComposerText((prev) => (prev.trim() ? prev : prompt));
+    }
+    void loadWorkspace(app, targetProjectId, { syncDraft: true });
+  }, [app, isConnected, canCallTools, loadWorkspace]);
 
-  const hostCaps = isConnected ? app?.getHostCapabilities() : undefined;
-  const hostContext = isConnected ? app?.getHostContext() : undefined;
-  const canSendMessage = Boolean(hostCaps?.message);
-  const canCallTools = Boolean(hostCaps?.serverTools);
+  const runDeepGoldfish = useCallback(
+    async (draftId: string, options?: { manual?: boolean }) => {
+      if (!app || !canCallTools || !canSendMessage) return;
+      if (!options?.manual && goldfishDispatchedRef.current.has(draftId)) {
+        return;
+      }
+      goldfishDispatchedRef.current.add(draftId);
+      setGoldfishError(null);
+      try {
+        const prepared = await prepareGoldfishAudit(app, draftId);
+        setDraft(prepared.draft);
+        const dispatched = await sendBackgroundPrompt(app, prepared.auditPrompt);
+        if (dispatched.conversationId) {
+          const attached = await attachDraftConversation(
+            app,
+            draftId,
+            dispatched.conversationId,
+            "goldfish",
+          );
+          setDraft(attached.draft);
+        }
+      } catch (err) {
+        setGoldfishError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [app, canCallTools, canSendMessage],
+  );
+
+  // Polling loop for pending / translating / goldfish_pending drafts
+  const draftId = draft?.draftId ?? null;
+  const draftStatus = draft?.status ?? null;
+  const draftHasGoldfishConv = Boolean(draft?.goldfishConversationId);
+
+  useEffect(() => {
+    if (
+      !app ||
+      !isConnected ||
+      !canCallTools ||
+      !draftId ||
+      !draftStatus ||
+      !isInFlightStatus(draftStatus)
+    ) {
+      return;
+    }
+
+    if (
+      draftStatus === "goldfish_pending" &&
+      !draftHasGoldfishConv &&
+      canSendMessage &&
+      !goldfishDispatchedRef.current.has(draftId)
+    ) {
+      void runDeepGoldfish(draftId);
+    }
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    const pollStartedAt = Date.now();
+
+    const tick = async () => {
+      if (cancelled || !app.getHostCapabilities()?.serverTools) return;
+      try {
+        const res = await getTranslationStatus(app, draftId);
+        if (cancelled) return;
+        const nextDraft = res.draft;
+        setDraft((prev) => {
+          if (
+            prev &&
+            prev.draftId === nextDraft.draftId &&
+            pendingEditRef.current?.draftId === prev.draftId &&
+            prev.result &&
+            nextDraft.result
+          ) {
+            return {
+              ...nextDraft,
+              result: {
+                ...nextDraft.result,
+                seniorPrompt: pendingEditRef.current.text,
+              },
+            };
+          }
+          return nextDraft;
+        });
+
+        if (
+          nextDraft.status === "goldfish_pending" &&
+          !nextDraft.goldfishConversationId &&
+          app.getHostCapabilities()?.message &&
+          !goldfishDispatchedRef.current.has(nextDraft.draftId)
+        ) {
+          void runDeepGoldfish(nextDraft.draftId);
+        }
+
+        if (!isInFlightStatus(nextDraft.status)) {
+          setGoldfishError(null);
+          void loadWorkspace(app, nextDraft.projectId, { syncDraft: false });
+          return;
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAppError(err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      if (!cancelled) {
+        const elapsed = Date.now() - pollStartedAt;
+        const delay =
+          elapsed >= POLL_BACKOFF_AFTER_MS ? POLL_SLOW_MS : POLL_FAST_MS;
+        timerId = window.setTimeout(() => void tick(), delay);
+      }
+    };
+
+    timerId = window.setTimeout(() => void tick(), POLL_FAST_MS);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [
+    app,
+    isConnected,
+    canCallTools,
+    canSendMessage,
+    draftId,
+    draftStatus,
+    draftHasGoldfishConv,
+    loadWorkspace,
+    runDeepGoldfish,
+  ]);
+
+  const handleTabChange = useCallback(
+    (tab: TabId) => {
+      void flushSeniorPrompt();
+      setActiveTab(tab);
+      if (tab === "glossary" && app && canCallTools) {
+        void loadGlossaryEntries(app, activeProject?.projectId);
+      }
+    },
+    [flushSeniorPrompt, app, canCallTools, loadGlossaryEntries, activeProject?.projectId],
+  );
+
+  const handleSelectProject = useCallback(
+    async (projectRoot: string) => {
+      if (!app || !canCallTools) {
+        throw new Error("Project switching is unavailable in this view.");
+      }
+      await flushSeniorPrompt();
+      const next = await selectProject(app, projectRoot);
+      setCrossWorkspaceNote(null);
+      setGoldfishError(null);
+      setReplyToDraftId(null);
+      setSavedMappingKeys(new Set());
+      setFeedbackBanner(null);
+      applyWorkspacePayload(next, { syncDraft: true });
+      await loadGlossaryEntries(app, next.projectId);
+    },
+    [app, canCallTools, flushSeniorPrompt, applyWorkspacePayload, loadGlossaryEntries],
+  );
+
+  const handleTranslate = useCallback(
+    async (override?: {
+      rawText?: string;
+      replyToDraftId?: string | null;
+      goldfishMode?: GoldfishMode;
+    }) => {
+      if (!app || !canCallTools || !canSendMessage || !activeProject) return;
+      const rawText = (override?.rawText ?? composerText).trim();
+      if (!rawText) return;
+
+      await flushSeniorPrompt();
+      setIsDispatching(true);
+      setFeedbackBanner(null);
+      setGoldfishError(null);
+      setSavedMappingKeys(new Set());
+
+      const effectiveReplyTo =
+        override?.replyToDraftId !== undefined
+          ? override.replyToDraftId ?? undefined
+          : replyToDraftId ?? undefined;
+      const effectiveGoldfish = override?.goldfishMode ?? goldfishMode;
+
+      try {
+        const prepared = await prepareTranslation(app, {
+          projectId: activeProject.projectId,
+          rawText,
+          depth,
+          goldfishMode: effectiveGoldfish,
+          ...(effectiveReplyTo ? { replyToDraftId: effectiveReplyTo } : {}),
+        });
+
+        inMemoryPromptsRef.current.set(prepared.draft.draftId, {
+          translatorPrompt: prepared.translatorPrompt,
+          fallbackPrompt: prepared.activeChatFallbackPrompt,
+        });
+        setPromptCacheVersion((v) => v + 1);
+        setCrossWorkspaceNote(prepared.crossWorkspaceNote ?? null);
+        setDraft(prepared.draft);
+        if (override?.rawText === undefined) {
+          setComposerText("");
+        }
+        setReplyToDraftId(null);
+
+        const dispatched = await sendBackgroundPrompt(
+          app,
+          prepared.translatorPrompt,
+        );
+        if (dispatched.conversationId) {
+          const attached = await attachDraftConversation(
+            app,
+            prepared.draft.draftId,
+            dispatched.conversationId,
+            "translate",
+          );
+          setDraft(attached.draft);
+        }
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setIsDispatching(false);
+      }
+    },
+    [
+      app,
+      canCallTools,
+      canSendMessage,
+      activeProject,
+      composerText,
+      depth,
+      goldfishMode,
+      replyToDraftId,
+      flushSeniorPrompt,
+    ],
+  );
+
+  const handleCancelDraft = useCallback(
+    async (targetDraftId: string) => {
+      if (!app || !canCallTools) return;
+      try {
+        const res = await cancelTranslation(app, targetDraftId);
+        setDraft(res.draft);
+        setGoldfishError(null);
+        setFeedbackBanner({ tone: "info", text: "Translation cancelled." });
+        void loadWorkspace(app, res.draft.projectId, { syncDraft: false });
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [app, canCallTools, loadWorkspace],
+  );
+
+  const handleRetryDraft = useCallback(
+    async (targetDraft: UiDraftRecord) => {
+      await handleTranslate({
+        rawText: targetDraft.rawText,
+        replyToDraftId: targetDraft.replyToDraftId ?? null,
+        goldfishMode: targetDraft.goldfishMode,
+      });
+    },
+    [handleTranslate],
+  );
+
+  const handleDismissDraft = useCallback(() => {
+    void flushSeniorPrompt();
+    setDraft(null);
+    setReplyToDraftId(null);
+    setGoldfishError(null);
+    setCrossWorkspaceNote(null);
+  }, [flushSeniorPrompt]);
+
+  const handleCopyTranslatorPrompt = useCallback(async (targetDraftId: string) => {
+    const prompt = inMemoryPromptsRef.current.get(targetDraftId)?.translatorPrompt;
+    if (!prompt) {
+      setFeedbackBanner({
+        tone: "warn",
+        text: "Translator prompt is unavailable after reloading the panel.",
+      });
+      return;
+    }
+    const ok = await copyToClipboard(prompt);
+    setFeedbackBanner({
+      tone: ok ? "ok" : "error",
+      text: ok
+        ? "Copied translator prompt to clipboard."
+        : "Could not access clipboard.",
+    });
+  }, []);
+
+  const handleSendFallback = useCallback(
+    async (targetDraft: UiDraftRecord) => {
+      if (!app || !canSendMessage) return;
+      const fallback =
+        inMemoryPromptsRef.current.get(targetDraft.draftId)?.fallbackPrompt ??
+        buildClientFallbackPrompt(targetDraft);
+      try {
+        await sendRawFallbackToChat(app, fallback);
+        setFeedbackBanner({
+          tone: "ok",
+          text: "Sent raw prompt + context to active chat.",
+        });
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [app, canSendMessage],
+  );
+
+  const handleSeniorPromptEdit = useCallback(
+    (targetDraftId: string, text: string) => {
+      setDraft((prev) => {
+        if (!prev || prev.draftId !== targetDraftId || !prev.result) return prev;
+        return {
+          ...prev,
+          result: {
+            ...prev.result,
+            seniorPrompt: text,
+          },
+        };
+      });
+      pendingEditRef.current = { draftId: targetDraftId, text };
+      if (editTimerRef.current !== null) {
+        window.clearTimeout(editTimerRef.current);
+      }
+      editTimerRef.current = window.setTimeout(() => {
+        editTimerRef.current = null;
+        void flushSeniorPrompt();
+      }, EDIT_DEBOUNCE_MS);
+    },
+    [flushSeniorPrompt],
+  );
+
+  const handleSendToChat = useCallback(
+    async (includeFiles: boolean) => {
+      if (!app || !canSendMessage || !draft?.result) return;
+      const flushed = (await flushSeniorPrompt()) ?? draft.result.seniorPrompt;
+      try {
+        await sendToActiveChat(
+          app,
+          flushed,
+          draft.result.referencedFiles,
+          includeFiles,
+        );
+        setFeedbackBanner({ tone: "ok", text: "Sent prompt to active chat." });
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [app, canSendMessage, draft, flushSeniorPrompt],
+  );
+
+  const handleAttachPill = useCallback(async () => {
+    if (!app || !canUpdateContext || !draft?.result) return;
+    const flushed = (await flushSeniorPrompt()) ?? draft.result.seniorPrompt;
+    try {
+      await attachContextPill(
+        app,
+        draft,
+        flushed,
+        draft.result.changeSummary,
+      );
+      setFeedbackBanner({
+        tone: "ok",
+        text: "Attached Intent Bridge context pill.",
+      });
+    } catch (err) {
+      setFeedbackBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [app, canUpdateContext, draft, flushSeniorPrompt]);
+
+  const handleCopySeniorPrompt = useCallback(
+    async (includeFiles: boolean): Promise<boolean> => {
+      if (!draft?.result) return false;
+      const flushed = (await flushSeniorPrompt()) ?? draft.result.seniorPrompt;
+      const text = formatOutgoingPrompt(
+        flushed,
+        draft.result.referencedFiles,
+        includeFiles,
+      );
+      const ok = await copyToClipboard(text);
+      if (!ok) {
+        setFeedbackBanner({
+          tone: "error",
+          text: "Could not copy prompt to clipboard.",
+        });
+      }
+      return ok;
+    },
+    [draft, flushSeniorPrompt],
+  );
+
+  const handleSaveSuggestedMapping = useCallback(
+    async (entry: SuggestedGlossaryEntry) => {
+      if (!app || !canCallTools) return;
+      const scope = activeProject ? "project" : "global";
+      try {
+        await upsertGlossaryEntry(app, {
+          rawPhrase: entry.rawPhrase,
+          engineeringMeaning: entry.engineeringMeaning,
+          kind: entry.kind,
+          scope,
+          ...(scope === "project" && activeProject
+            ? { projectId: activeProject.projectId }
+            : {}),
+        });
+        const key = mappingKey(entry);
+        setSavedMappingKeys((prev) => new Set(prev).add(key));
+        await loadGlossaryEntries(app, activeProject?.projectId);
+        setFeedbackBanner({
+          tone: "ok",
+          text: `Saved "${entry.rawPhrase}" to ${scope} glossary.`,
+        });
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [app, canCallTools, activeProject, loadGlossaryEntries],
+  );
+
+  const handleOpenFile = useCallback(
+    async (relPath: string) => {
+      if (!app || !activeProject) return;
+      const res = await openFileInSidePane(
+        app,
+        activeProject.canonicalRoot,
+        relPath,
+      );
+      if (!res.ok && res.message) {
+        setFeedbackBanner({ tone: "info", text: res.message });
+      }
+    },
+    [app, activeProject],
+  );
+
+  const handleRefineWithOption = useCallback(
+    (targetDraftId: string, question: string, option: string) => {
+      setReplyToDraftId(targetDraftId);
+      setComposerText(`For "${question}", go with: ${option}.`);
+    },
+    [],
+  );
+
+  const handleRefreshScan = useCallback(async () => {
+    if (!app || !canCallTools || !activeProject) return;
+    const res = await refreshProjectScan(app, activeProject.projectId);
+    setWorkspace((prev) =>
+      prev
+        ? { ...prev, activeProject: res.project, delta: res.delta }
+        : prev,
+    );
+  }, [app, canCallTools, activeProject]);
+
+  const handleSaveProductContext = useCallback(
+    async (productNote: string, writeToRepo: boolean) => {
+      if (!app || !canCallTools || !activeProject) return;
+      const res = await saveProductContext(
+        app,
+        activeProject.projectId,
+        productNote,
+        writeToRepo,
+      );
+      setWorkspace((prev) =>
+        prev ? { ...prev, activeProject: res.project } : prev,
+      );
+    },
+    [app, canCallTools, activeProject],
+  );
+
+  const handleSavePreferences = useCallback(
+    async (patch: Partial<Preferences>) => {
+      if (!app || !canCallTools) return;
+      const res = await savePreferences(app, patch);
+      setWorkspace((prev) =>
+        prev ? { ...prev, preferences: res.preferences } : prev,
+      );
+      if (patch.defaultDepth !== undefined) {
+        setDepth(res.preferences.defaultDepth);
+      }
+      if (patch.defaultGoldfishMode !== undefined) {
+        setGoldfishMode(res.preferences.defaultGoldfishMode);
+      }
+    },
+    [app, canCallTools],
+  );
+
+  const handleUpsertGlossary = useCallback(
+    async (input: UpsertGlossaryInput) => {
+      if (!app || !canCallTools) return;
+      await upsertGlossaryEntry(app, input);
+      await loadGlossaryEntries(app, activeProject?.projectId);
+    },
+    [app, canCallTools, activeProject?.projectId, loadGlossaryEntries],
+  );
+
+  const handleDeleteGlossary = useCallback(
+    async (id: string) => {
+      if (!app || !canCallTools) return;
+      await deleteGlossaryEntry(app, id);
+      await loadGlossaryEntries(app, activeProject?.projectId);
+    },
+    [app, canCallTools, activeProject?.projectId, loadGlossaryEntries],
+  );
+
+  const handleRestoreDraft = useCallback(
+    async (targetDraftId: string) => {
+      if (!app || !canCallTools) return;
+      await flushSeniorPrompt();
+      try {
+        const res = await getTranslationStatus(app, targetDraftId);
+        setDraft(res.draft);
+        setGoldfishError(null);
+        setCrossWorkspaceNote(null);
+        setSavedMappingKeys(new Set());
+        setActiveTab("translate");
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [app, canCallTools, flushSeniorPrompt],
+  );
+
+  // Reference cache version so translatorPromptAvailable stays accurate.
+  void promptCacheVersion;
+  const translatorPromptAvailable = draft
+    ? Boolean(inMemoryPromptsRef.current.get(draft.draftId)?.translatorPrompt)
+    : false;
 
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        boxSizing: "border-box",
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        padding: 16,
-        gap: 16,
-        background: "var(--color-background-primary, #111318)",
-        color: "var(--color-text-primary, #f1f5f9)",
-        fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
-      }}
-    >
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: -0.2 }}>
-            Intent Bridge — Host Spike
-          </div>
-          <div
-            style={{
-              fontSize: 12,
-              color: "var(--color-text-secondary, #94a3b8)",
-            }}
-          >
-            Validates `target: &quot;new&quot;` callback delivery, env boolean
-            presence, and `hideFloatingComposer`.
-          </div>
-        </header>
+    <div className="ib-shell">
+      <HeaderBar
+        activeProject={activeProject}
+        recentProjects={workspace?.recentProjects ?? []}
+        delta={workspace?.delta ?? null}
+        activeTab={activeTab}
+        canCallTools={canCallTools}
+        onTabChange={handleTabChange}
+        onSelectProject={handleSelectProject}
+      />
 
-        {error && (
-          <div
-            style={{
-              padding: 10,
-              borderRadius: 6,
-              background: "var(--color-background-danger, rgba(220,38,38,0.15))",
-              color: "var(--color-text-danger, #fca5a5)",
-              fontSize: 12,
-            }}
-          >
-            Connection error: {error.message}
-          </div>
-        )}
+      {connectError && (
+        <div className="ib-banner ib-banner--error" style={{ margin: 10 }}>
+          <span>Connection error: {connectError.message}</span>
+        </div>
+      )}
 
-        {appError && (
-          <div
-            style={{
-              padding: 10,
-              borderRadius: 6,
-              background: "var(--color-background-danger, rgba(220,38,38,0.15))",
-              color: "var(--color-text-danger, #fca5a5)",
-              fontSize: 12,
-            }}
-          >
-            Error: {appError}
-          </div>
-        )}
-
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      {appError && (
+        <div className="ib-banner ib-banner--error" style={{ margin: "8px 10px 0" }}>
+          <span>{appError}</span>
           <button
             type="button"
-            disabled={!isConnected || busy || !canSendMessage || !canCallTools}
-            onClick={() => void runSpike()}
-            style={{
-              padding: "9px 14px",
-              borderRadius: 6,
-              border: "none",
-              cursor:
-                !isConnected || busy || !canSendMessage || !canCallTools
-                  ? "not-allowed"
-                  : "pointer",
-              background:
-                !isConnected || busy || !canSendMessage || !canCallTools
-                  ? "var(--color-background-disabled, #475569)"
-                  : "#2563EB",
-              color: "#ffffff",
-              fontSize: 13,
-              fontWeight: 600,
-            }}
+            className="ib-icon-btn"
+            style={{ width: 20, height: 20 }}
+            aria-label="Dismiss error"
+            onClick={() => setAppError(null)}
           >
-            {busy ? "Running Spike..." : "Run Spike: send target: 'new'"}
-          </button>
-
-          <button
-            type="button"
-            disabled={!isConnected || !canCallTools}
-            onClick={() => {
-              if (app) void refreshStatus(app);
-            }}
-            style={{
-              padding: "9px 12px",
-              borderRadius: 6,
-              border: "1px solid var(--color-border-primary, rgba(148,163,184,0.35))",
-              background: "transparent",
-              color: "var(--color-text-primary, #f1f5f9)",
-              fontSize: 12,
-              cursor: !isConnected || !canCallTools ? "not-allowed" : "pointer",
-            }}
-          >
-            Refresh Status
+            ×
           </button>
         </div>
+      )}
 
-        {isConnected && !canSendMessage && (
-          <div
-            style={{
-              fontSize: 12,
-              padding: 8,
-              borderRadius: 6,
-              background:
-                "var(--color-background-warning, rgba(217,119,6,0.15))",
-              color: "var(--color-text-warning, #fcd34d)",
-            }}
-          >
-            This view does not expose the `message` capability (open from the
-            side pane `+` menu inside a project conversation to run the spike).
+      {!isConnected || loadingInitial ? (
+        <div className="ib-scroll">
+          <div className="ib-card">
+            <div className="ib-row" style={{ gap: 8 }}>
+              <span className="ib-spinner" aria-hidden="true" />
+              <span className="ib-muted">
+                {!isConnected ? "Connecting to host…" : "Loading workspace…"}
+              </span>
+            </div>
           </div>
-        )}
-
-        <section style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <div
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: 0.6,
-              color: "var(--color-text-secondary, #94a3b8)",
-            }}
-          >
-            Server Process Environment (booleans only)
-          </div>
-          <StatusRow
-            label="hasLsAddress (ANTIGRAVITY_LS_ADDRESS)"
-            value={status ? String(status.hasLsAddress) : "loading..."}
-            tone={status?.hasLsAddress ? "ok" : "warn"}
-          />
-          <StatusRow
-            label="hasCsrfToken (ANTIGRAVITY_CSRF_TOKEN)"
-            value={status ? String(status.hasCsrfToken) : "loading..."}
-            tone={status?.hasCsrfToken ? "ok" : "warn"}
-          />
-          <StatusRow
-            label="expectedTokenSet"
-            value={
-              status?.expectedTokenSet === undefined
-                ? "unknown"
-                : String(status.expectedTokenSet)
-            }
-            tone="neutral"
-          />
-        </section>
-
-        <section style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <div
-            style={{
-              fontSize: 11,
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: 0.6,
-              color: "var(--color-text-secondary, #94a3b8)",
-            }}
-          >
-            Callback Result
-          </div>
-          <StatusRow
-            label="Last Callback Note"
-            value={status?.lastCallback?.note ?? "none yet"}
-            tone={status?.lastCallback ? "ok" : "neutral"}
-          />
-          <StatusRow
-            label="Received At"
-            value={status?.lastCallback?.receivedAt ?? "waiting..."}
-            tone={status?.lastCallback ? "ok" : "neutral"}
-          />
-          {conversationId && (
-            <StatusRow
-              label="Spawned Conversation ID"
-              value={conversationId}
-              tone="neutral"
-            />
-          )}
-        </section>
-
-        <section
-          style={{
-            padding: 10,
-            borderRadius: 6,
-            background:
-              "var(--color-background-secondary, rgba(128,128,128,0.1))",
-            fontSize: 12,
-            color: "var(--color-text-secondary, #cbd5e1)",
-            wordBreak: "break-word",
-          }}
-        >
-          {log}
-        </section>
-      </div>
-
-      <footer
-        style={{
-          paddingTop: 10,
-          borderTop: "1px solid var(--color-border-primary, rgba(148,163,184,0.2))",
-          display: "flex",
-          justifyContent: "space-between",
-          fontSize: 11,
-          color: "var(--color-text-secondary, #94a3b8)",
-          gap: 8,
-          flexWrap: "wrap",
-        }}
-      >
-        <span>
-          Connected: {String(isConnected)} · theme:{" "}
-          {hostContext?.theme ?? "unknown"} · message:{" "}
-          {String(canSendMessage)} · tools: {String(canCallTools)}
-        </span>
-        <span>Bottom edge sentinel (hideFloatingComposer check)</span>
-      </footer>
+        </div>
+      ) : activeTab === "translate" ? (
+        <TranslateTab
+          activeProject={activeProject}
+          delta={workspace?.delta ?? null}
+          draft={draft}
+          preferences={preferences}
+          canCallTools={canCallTools}
+          canSendMessage={canSendMessage}
+          canUpdateContext={canUpdateContext}
+          composerText={composerText}
+          depth={depth}
+          goldfishMode={goldfishMode}
+          replyToDraftId={replyToDraftId}
+          crossWorkspaceNote={crossWorkspaceNote}
+          isDispatching={isDispatching}
+          goldfishError={goldfishError}
+          translatorPromptAvailable={translatorPromptAvailable}
+          feedbackBanner={feedbackBanner}
+          savedMappingKeys={savedMappingKeys}
+          onComposerTextChange={setComposerText}
+          onDepthChange={setDepth}
+          onGoldfishModeChange={setGoldfishMode}
+          onClearReplyTo={() => setReplyToDraftId(null)}
+          onSelectProject={handleSelectProject}
+          onTranslate={handleTranslate}
+          onCancelDraft={handleCancelDraft}
+          onRetryDraft={handleRetryDraft}
+          onDismissDraft={handleDismissDraft}
+          onCopyTranslatorPrompt={handleCopyTranslatorPrompt}
+          onSendFallback={handleSendFallback}
+          onSeniorPromptEdit={handleSeniorPromptEdit}
+          onFlushSeniorPrompt={flushSeniorPrompt}
+          onSendToChat={handleSendToChat}
+          onAttachPill={handleAttachPill}
+          onCopySeniorPrompt={handleCopySeniorPrompt}
+          onRunDeepGoldfish={(targetDraftId) =>
+            runDeepGoldfish(targetDraftId, { manual: true })
+          }
+          onSaveSuggestedMapping={handleSaveSuggestedMapping}
+          onOpenFile={handleOpenFile}
+          onRefineWithOption={handleRefineWithOption}
+          onClearFeedback={() => setFeedbackBanner(null)}
+        />
+      ) : activeTab === "context" ? (
+        <ContextTab
+          activeProject={activeProject}
+          delta={workspace?.delta ?? null}
+          preferences={preferences}
+          archiveStatus={workspace?.archiveStatus ?? "unavailable"}
+          egmBootstrapCommand={workspace?.egmBootstrapCommand}
+          canCallTools={canCallTools}
+          onRefreshScan={handleRefreshScan}
+          onSaveProductContext={handleSaveProductContext}
+          onSavePreferences={handleSavePreferences}
+          onCopyText={copyToClipboard}
+          onOpenFile={handleOpenFile}
+        />
+      ) : activeTab === "glossary" ? (
+        <GlossaryTab
+          entries={glossary}
+          activeProject={activeProject}
+          canCallTools={canCallTools}
+          onUpsert={handleUpsertGlossary}
+          onDelete={handleDeleteGlossary}
+        />
+      ) : (
+        <HistoryTab
+          activeProject={activeProject}
+          history={workspace?.history ?? []}
+          canCallTools={canCallTools}
+          onRestoreDraft={handleRestoreDraft}
+          onCopyText={copyToClipboard}
+        />
+      )}
     </div>
   );
 }

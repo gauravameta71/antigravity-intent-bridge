@@ -1,12 +1,16 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
-const outfile = path.resolve("dist/server/index.js");
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(scriptDir, "..");
+const entryPoint = path.join(rootDir, "src", "server", "index.ts");
+const outfile = path.join(rootDir, "dist", "server", "index.js");
 mkdirSync(path.dirname(outfile), { recursive: true });
 
 await build({
-  entryPoints: ["src/server/index.ts"],
+  entryPoints: [entryPoint],
   bundle: true,
   platform: "node",
   format: "esm",
