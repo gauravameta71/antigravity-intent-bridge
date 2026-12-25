@@ -364,6 +364,7 @@ export function App() {
       goldfishDispatchedRef.current.add(draftId);
       setGoldfishError(null);
       try {
+        await flushSeniorPrompt();
         const prepared = await prepareGoldfishAudit(app, draftId);
         setDraft(prepared.draft);
         const dispatched = await sendBackgroundPrompt(app, prepared.auditPrompt);
@@ -380,7 +381,7 @@ export function App() {
         setGoldfishError(err instanceof Error ? err.message : String(err));
       }
     },
-    [app, canCallTools, canSendMessage],
+    [app, canCallTools, canSendMessage, flushSeniorPrompt],
   );
 
   // Polling loop for pending / translating / goldfish_pending drafts
@@ -531,11 +532,16 @@ export function App() {
       setGoldfishError(null);
       setSavedMappingKeys(new Set());
 
+      const previousDraft = draft;
+      const previousCrossWorkspaceNote = crossWorkspaceNote;
       const effectiveReplyTo =
         override?.replyToDraftId !== undefined
           ? override.replyToDraftId ?? undefined
           : replyToDraftId ?? undefined;
       const effectiveGoldfish = override?.goldfishMode ?? goldfishMode;
+
+      let preparedDraftId: string | null = null;
+      let dispatchedOk = false;
 
       try {
         const prepared = await prepareTranslation(app, {
@@ -545,12 +551,20 @@ export function App() {
           goldfishMode: effectiveGoldfish,
           ...(effectiveReplyTo ? { replyToDraftId: effectiveReplyTo } : {}),
         });
+        preparedDraftId = prepared.draft.draftId;
 
         inMemoryPromptsRef.current.set(prepared.draft.draftId, {
           translatorPrompt: prepared.translatorPrompt,
           fallbackPrompt: prepared.activeChatFallbackPrompt,
         });
         setPromptCacheVersion((v) => v + 1);
+
+        const dispatched = await sendBackgroundPrompt(
+          app,
+          prepared.translatorPrompt,
+        );
+        dispatchedOk = true;
+
         setCrossWorkspaceNote(prepared.crossWorkspaceNote ?? null);
         setDraft(prepared.draft);
         if (override?.rawText === undefined) {
@@ -558,10 +572,6 @@ export function App() {
         }
         setReplyToDraftId(null);
 
-        const dispatched = await sendBackgroundPrompt(
-          app,
-          prepared.translatorPrompt,
-        );
         if (dispatched.conversationId) {
           const attached = await attachDraftConversation(
             app,
@@ -572,6 +582,15 @@ export function App() {
           setDraft(attached.draft);
         }
       } catch (err) {
+        if (!dispatchedOk) {
+          if (preparedDraftId) {
+            await cancelTranslation(app, preparedDraftId).catch(() => {
+              // Ignore secondary cancel failures when recovering from dispatch error.
+            });
+          }
+          setDraft(previousDraft);
+          setCrossWorkspaceNote(previousCrossWorkspaceNote);
+        }
         setFeedbackBanner({
           tone: "error",
           text: err instanceof Error ? err.message : String(err),
@@ -586,7 +605,9 @@ export function App() {
       canSendMessage,
       activeProject,
       composerText,
+      crossWorkspaceNote,
       depth,
+      draft,
       goldfishMode,
       replyToDraftId,
       flushSeniorPrompt,

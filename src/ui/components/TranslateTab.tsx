@@ -174,7 +174,9 @@ export function TranslateTab({
       setElapsedSeconds(0);
       return;
     }
-    const startMs = Date.parse(draft.createdAt);
+    const anchorIso =
+      draft.status === "goldfish_pending" ? draft.updatedAt : draft.createdAt;
+    const startMs = Date.parse(anchorIso);
     const compute = () => {
       const base = Number.isNaN(startMs) ? Date.now() : startMs;
       return Math.max(0, Math.floor((Date.now() - base) / 1000));
@@ -182,7 +184,13 @@ export function TranslateTab({
     setElapsedSeconds(compute());
     const id = window.setInterval(() => setElapsedSeconds(compute()), 1000);
     return () => window.clearInterval(id);
-  }, [isInFlight, draft?.draftId, draft?.createdAt]);
+  }, [
+    isInFlight,
+    draft?.draftId,
+    draft?.status,
+    draft?.createdAt,
+    draft?.updatedAt,
+  ]);
 
   // Auto-size composer textarea
   useEffect(() => {
