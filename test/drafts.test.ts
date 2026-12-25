@@ -261,6 +261,8 @@ test("deep mode transitions pending -> translating -> goldfish_pending -> ready 
   // Ready drafts can also trigger an on-demand Deep Goldfish Audit.
   const reaudit = drafts.prepareGoldfishAudit(prepared.draft.draftId);
   assert.equal(reaudit.draft.status, "goldfish_pending");
+  assert.equal(reaudit.draft.goldfishModeUsed, undefined);
+  assert.equal(reaudit.draft.completedAt, undefined);
   assert.notEqual(reaudit.draft.goldfishCallbackToken, pass2Token);
 });
 

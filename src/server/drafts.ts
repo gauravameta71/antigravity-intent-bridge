@@ -397,6 +397,8 @@ export class DraftManager {
       updatedAt: new Date().toISOString(),
     };
     delete updated.goldfishConversationId;
+    delete updated.goldfishModeUsed;
+    delete updated.completedAt;
 
     this.store.saveDraft(updated);
 
