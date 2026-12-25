@@ -18,6 +18,14 @@ import type {
   WorkspaceState,
 } from "../shared/types.js";
 import { ConversationArchiver } from "./archive.js";
+import {
+  canUseNativeFolderPicker,
+  detectEnvWorkspaceRoots,
+  discoverLocalProjects,
+  parseFileUriToPath,
+  pickNativeFolderMacOS,
+  tryValidateProjectRoot,
+} from "./discovery.js";
 import { DraftManager, redactDraftForUi } from "./drafts.js";
 import {
   buildFileFingerprintMap,
@@ -270,16 +278,57 @@ function loadAppHtml(appHtmlPath?: string): string {
 export function createIntentBridgeServer(opts: {
   dataDir: string;
   appHtmlPath?: string;
+  enableEnvAutoDetect?: boolean;
 }): { server: McpServer; dispose: () => void } {
   const store = new Store(opts.dataDir);
   const watcher = new WatcherManager(store);
   const archiver = new ConversationArchiver();
   const drafts = new DraftManager(store, watcher, archiver);
+  const enableEnvAutoDetect = opts.enableEnvAutoDetect ?? true;
+  let lastObservedWorkspaceRoot: string | null = null;
 
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     { capabilities: { tools: {}, resources: {} } },
   );
+
+  async function detectLiveWorkspaceRoots(
+    hintWorkspaceRoot?: string,
+  ): Promise<string[]> {
+    const roots: string[] = [];
+    const seen = new Set<string>();
+    const add = (raw?: string | null) => {
+      if (!raw) return;
+      const parsed = parseFileUriToPath(raw);
+      if (!parsed) return;
+      const canonical = tryValidateProjectRoot(parsed);
+      if (!canonical || seen.has(canonical)) return;
+      seen.add(canonical);
+      roots.push(canonical);
+    };
+
+    add(hintWorkspaceRoot);
+
+    try {
+      const caps = server.server.getClientCapabilities();
+      if (caps?.roots) {
+        const res = await server.server.listRoots(undefined, { timeout: 1500 });
+        for (const root of res.roots ?? []) {
+          add(root.uri);
+        }
+      }
+    } catch {
+      // Host may not support roots/list or may time out; continue silently.
+    }
+
+    if (enableEnvAutoDetect) {
+      for (const envRoot of detectEnvWorkspaceRoots()) {
+        add(envRoot);
+      }
+    }
+
+    return roots;
+  }
 
   function resolveActiveProject(
     requestedProjectId?: string,
@@ -297,7 +346,42 @@ export function createIntentBridgeServer(opts: {
     return store.listProjects()[0] ?? null;
   }
 
-  function buildWorkspaceState(requestedProjectId?: string): WorkspaceState {
+  async function autoBindWorkspaceIfNeeded(
+    detectedRoots: string[],
+    explicitProjectId?: string,
+  ): Promise<ProjectRecord | null> {
+    if (explicitProjectId !== undefined) {
+      return resolveActiveProject(explicitProjectId);
+    }
+    const current = resolveActiveProject();
+    const primaryWorkspace = detectedRoots[0] ?? null;
+    if (!primaryWorkspace) {
+      return current;
+    }
+
+    const workspaceChanged = primaryWorkspace !== lastObservedWorkspaceRoot;
+    lastObservedWorkspaceRoot = primaryWorkspace;
+
+    const shouldAutoBind =
+      current === null ||
+      (store.getPreferences().autoFollowWorkspace &&
+        workspaceChanged &&
+        current.canonicalRoot !== primaryWorkspace);
+
+    if (!shouldAutoBind) {
+      return current;
+    }
+
+    const projectId = computeProjectId(primaryWorkspace);
+    const bound = await watcher.ensureWatching(projectId, primaryWorkspace);
+    store.setLastProjectId(projectId);
+    return bound;
+  }
+
+  function buildWorkspaceState(
+    requestedProjectId?: string,
+    detectedWorkspaceRoots: string[] = [],
+  ): WorkspaceState {
     const projects = store.listProjects();
     const activeProject = resolveActiveProject(requestedProjectId);
     const recentProjects = projects.map(toProjectSummary);
@@ -314,11 +398,13 @@ export function createIntentBridgeServer(opts: {
     const workspace: WorkspaceState = {
       activeProject,
       recentProjects,
+      detectedWorkspaceRoots,
       delta,
       latestDraft: latestRaw ? redactDraftForUi(latestRaw) : null,
       history,
       preferences: store.getPreferences(),
       archiveStatus: archiver.getStatus(),
+      canPickFolder: canUseNativeFolderPicker(),
     };
 
     if (activeProject) {
@@ -369,7 +455,8 @@ export function createIntentBridgeServer(opts: {
           );
           store.setLastProjectId(projectId);
         } else {
-          activeProject = resolveActiveProject();
+          const detectedRoots = await detectLiveWorkspaceRoots();
+          activeProject = await autoBindWorkspaceIfNeeded(detectedRoots);
         }
 
         const initialPrompt =
@@ -488,16 +575,27 @@ export function createIntentBridgeServer(opts: {
     {
       title: "Get Workspace State",
       description:
-        "Return active project profile, live delta, redacted latest draft, history, preferences, archive status, and EGM bootstrap command.",
+        "Return active project profile, live delta, redacted latest draft, history, preferences, archive status, detected workspace roots, and EGM bootstrap command.",
       inputSchema: z.object({
         projectId: z.string().trim().min(1).max(128).optional(),
+        detectedWorkspaceRoot: z.string().trim().min(1).max(4096).optional(),
       }),
       annotations: { readOnlyHint: true },
       _meta: { ui: { visibility: ["app"] } },
     },
     async (args) => {
       try {
-        const workspace = buildWorkspaceState(args.projectId);
+        const detectedRoots = await detectLiveWorkspaceRoots(
+          args.detectedWorkspaceRoot,
+        );
+        const bound = await autoBindWorkspaceIfNeeded(
+          detectedRoots,
+          args.projectId,
+        );
+        const workspace = buildWorkspaceState(
+          args.projectId ?? bound?.projectId,
+          detectedRoots,
+        );
         return jsonResult({ ...workspace });
       } catch (err) {
         return errorResult(err);
@@ -524,8 +622,94 @@ export function createIntentBridgeServer(opts: {
         const projectId = computeProjectId(canonicalRoot);
         await watcher.ensureWatching(projectId, canonicalRoot);
         store.setLastProjectId(projectId);
-        const workspace = buildWorkspaceState(projectId);
+        const detectedRoots = await detectLiveWorkspaceRoots();
+        if (detectedRoots[0]) {
+          lastObservedWorkspaceRoot = detectedRoots[0];
+        }
+        const workspace = buildWorkspaceState(projectId, detectedRoots);
         return jsonResult({
+          projectId,
+          canonicalRoot,
+          egmBootstrapCommand: formatEgmBootstrapCommand(canonicalRoot),
+          ...workspace,
+        });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  // 5b. discover_projects (app only)
+  registerAppTool(
+    server,
+    "discover_projects",
+    {
+      title: "Discover Local Projects",
+      description:
+        "Auto-detect active IDE workspace roots and nearby local repositories without manual path entry.",
+      inputSchema: z.object({
+        detectedWorkspaceRoot: z.string().trim().min(1).max(4096).optional(),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async (args) => {
+      try {
+        const activeWorkspaceRoots = await detectLiveWorkspaceRoots(
+          args.detectedWorkspaceRoot,
+        );
+        const recentRoots = store
+          .listProjects()
+          .map((project) => project.canonicalRoot);
+        const discoveredProjects = discoverLocalProjects({
+          workspaceRoots: activeWorkspaceRoots,
+          recentRoots,
+        });
+        return jsonResult({
+          activeWorkspaceRoots,
+          discoveredProjects,
+          canPickFolder: canUseNativeFolderPicker(),
+        });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  // 5c. pick_project_folder (app only)
+  registerAppTool(
+    server,
+    "pick_project_folder",
+    {
+      title: "Pick Project Folder",
+      description:
+        "Open the native macOS Finder folder picker, validate and bind the chosen project folder, and return updated workspace state.",
+      inputSchema: z.object({
+        defaultLocation: z.string().trim().min(1).max(4096).optional(),
+      }),
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async (args) => {
+      try {
+        const active = resolveActiveProject();
+        const defaultDir =
+          args.defaultLocation ??
+          (active ? path.dirname(active.canonicalRoot) : undefined);
+        const picked = await pickNativeFolderMacOS(defaultDir);
+        if (picked.cancelled || !picked.path) {
+          return jsonResult({ cancelled: true });
+        }
+        const canonicalRoot = validateProjectRoot(picked.path);
+        const projectId = computeProjectId(canonicalRoot);
+        await watcher.ensureWatching(projectId, canonicalRoot);
+        store.setLastProjectId(projectId);
+        const detectedRoots = await detectLiveWorkspaceRoots();
+        if (detectedRoots[0]) {
+          lastObservedWorkspaceRoot = detectedRoots[0];
+        }
+        const workspace = buildWorkspaceState(projectId, detectedRoots);
+        return jsonResult({
+          cancelled: false,
           projectId,
           canonicalRoot,
           egmBootstrapCommand: formatEgmBootstrapCommand(canonicalRoot),
@@ -862,9 +1046,10 @@ export function createIntentBridgeServer(opts: {
     {
       title: "Save Preferences",
       description:
-        "Update Intent Bridge preferences such as auto-archive behavior, default depth, Goldfish mode, and timeout.",
+        "Update Intent Bridge preferences such as auto-archive behavior, auto-follow workspace, default depth, Goldfish mode, and timeout.",
       inputSchema: z.object({
         autoArchiveTranslator: z.boolean().optional(),
+        autoFollowWorkspace: z.boolean().optional(),
         defaultDepth: TranslationDepthSchema.optional(),
         defaultGoldfishMode: GoldfishModeSchema.optional(),
         timeoutSeconds: z.number().int().min(15).max(600).optional(),

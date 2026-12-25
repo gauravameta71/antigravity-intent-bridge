@@ -149,6 +149,10 @@ function normalizePreferences(raw: unknown): Preferences {
       typeof raw.autoArchiveTranslator === "boolean"
         ? raw.autoArchiveTranslator
         : DEFAULT_PREFERENCES.autoArchiveTranslator,
+    autoFollowWorkspace:
+      typeof raw.autoFollowWorkspace === "boolean"
+        ? raw.autoFollowWorkspace
+        : DEFAULT_PREFERENCES.autoFollowWorkspace,
     defaultDepth,
     defaultGoldfishMode,
     timeoutSeconds,

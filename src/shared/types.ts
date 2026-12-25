@@ -210,6 +210,7 @@ export interface UpsertGlossaryInput {
 
 export interface Preferences {
   autoArchiveTranslator: boolean;
+  autoFollowWorkspace: boolean;
   defaultDepth: TranslationDepth;
   defaultGoldfishMode: GoldfishMode;
   timeoutSeconds: number;
@@ -217,6 +218,7 @@ export interface Preferences {
 
 export const DEFAULT_PREFERENCES: Preferences = {
   autoArchiveTranslator: true,
+  autoFollowWorkspace: true,
   defaultDepth: "match_scope",
   defaultGoldfishMode: "auto",
   timeoutSeconds: 90,
@@ -241,15 +243,28 @@ export interface HistorySummary {
   completedAt?: string;
 }
 
+export type DiscoverySource = "workspace" | "recent" | "discovered";
+
+export interface DiscoveredProject {
+  name: string;
+  canonicalRoot: string;
+  source: DiscoverySource;
+  isGitRepo: boolean;
+  markers: string[];
+  modifiedAt: string;
+}
+
 export interface WorkspaceState {
   activeProject: ProjectRecord | null;
   recentProjects: ProjectSummary[];
+  detectedWorkspaceRoots: string[];
   delta: ProjectDelta | null;
   latestDraft: UiDraftRecord | null;
   history: HistorySummary[];
   preferences: Preferences;
   archiveStatus: ArchiveStatus;
   egmBootstrapCommand?: string;
+  canPickFolder: boolean;
 }
 
 export interface PrepareTranslationInput {

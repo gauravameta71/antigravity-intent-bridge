@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import type {
+  DiscoveredProject,
   GoldfishMode,
   Preferences,
   ProjectDelta,
@@ -45,6 +46,10 @@ const QUICK_STARTERS = [
 
 export interface TranslateTabProps {
   activeProject: ProjectRecord | null;
+  discoveredProjects: DiscoveredProject[];
+  detectedWorkspaceRoots: string[];
+  discoveringProjects: boolean;
+  canPickFolder: boolean;
   delta: ProjectDelta | null;
   draft: UiDraftRecord | null;
   preferences: Preferences;
@@ -66,6 +71,8 @@ export interface TranslateTabProps {
   onGoldfishModeChange: (value: GoldfishMode) => void;
   onClearReplyTo: () => void;
   onSelectProject: (projectRoot: string) => Promise<void>;
+  onBrowseFolder: () => Promise<void>;
+  onRefreshDiscovery: () => Promise<void>;
   onTranslate: (override?: {
     rawText?: string;
     replyToDraftId?: string | null;
@@ -115,6 +122,10 @@ function mappingKey(entry: SuggestedGlossaryEntry): string {
 
 export function TranslateTab({
   activeProject,
+  discoveredProjects,
+  detectedWorkspaceRoots,
+  discoveringProjects,
+  canPickFolder,
   delta,
   draft,
   preferences,
@@ -136,6 +147,8 @@ export function TranslateTab({
   onGoldfishModeChange,
   onClearReplyTo,
   onSelectProject,
+  onBrowseFolder,
+  onRefreshDiscovery,
   onTranslate,
   onCancelDraft,
   onRetryDraft,
@@ -157,6 +170,7 @@ export function TranslateTab({
   const [bindPath, setBindPath] = useState("");
   const [bindError, setBindError] = useState<string | null>(null);
   const [binding, setBinding] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -227,9 +241,8 @@ export function TranslateTab({
 
   const timedOut = isInFlight && elapsedSeconds >= preferences.timeoutSeconds;
 
-  async function handleBindSubmit(event: FormEvent) {
-    event.preventDefault();
-    const trimmed = bindPath.trim();
+  async function handleBindPath(rootPath: string) {
+    const trimmed = rootPath.trim();
     if (!trimmed) {
       setBindError("Enter an absolute project folder path.");
       return;
@@ -246,8 +259,29 @@ export function TranslateTab({
     }
   }
 
+  async function handleBindSubmit(event: FormEvent) {
+    event.preventDefault();
+    await handleBindPath(bindPath);
+  }
+
+  async function handleBrowseClick() {
+    setBrowsing(true);
+    setBindError(null);
+    try {
+      await onBrowseFolder();
+    } catch (err) {
+      setBindError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBrowsing(false);
+    }
+  }
+
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (
+      event.key === "Enter" &&
+      (!event.shiftKey || event.metaKey || event.ctrlKey) &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       if (
         activeProject &&
@@ -300,12 +334,36 @@ export function TranslateTab({
           ? "ib-badge--err"
           : "";
 
+  const liveWorkspaceRoot = detectedWorkspaceRoots[0] ?? null;
+  const workspaceMismatch =
+    Boolean(activeProject) &&
+    Boolean(liveWorkspaceRoot) &&
+    activeProject?.canonicalRoot !== liveWorkspaceRoot;
+
+  const seniorWordCount = useMemo(() => {
+    const trimmed = seniorText.trim();
+    if (!trimmed) return 0;
+    return trimmed.split(/\s+/).length;
+  }, [seniorText]);
+
   return (
     <div className="ib-main">
       <div className="ib-scroll">
-        {crossWorkspaceNote && (
+        {(crossWorkspaceNote || workspaceMismatch) && (
           <div className="ib-banner ib-banner--warn">
-            <span>{crossWorkspaceNote}</span>
+            <span>
+              {crossWorkspaceNote ??
+                `Active workspace (${liveWorkspaceRoot?.split("/").filter(Boolean).pop()}) differs from selected project.`}
+            </span>
+            {liveWorkspaceRoot && canCallTools && (
+              <button
+                type="button"
+                className="ib-btn ib-btn--xs"
+                onClick={() => void onSelectProject(liveWorkspaceRoot)}
+              >
+                Sync Workspace
+              </button>
+            )}
           </div>
         )}
 
@@ -336,45 +394,121 @@ export function TranslateTab({
 
         {!activeProject && (
           <div className="ib-card">
-            <div className="ib-row" style={{ gap: 6 }}>
-              <IconFolder size={14} />
-              <span className="ib-strong">Bind a project folder</span>
+            <div className="ib-row-between">
+              <div className="ib-row" style={{ gap: 6 }}>
+                <IconFolder size={14} />
+                <span className="ib-strong">Connect a project</span>
+              </div>
+              {canCallTools && (
+                <button
+                  type="button"
+                  className="ib-btn ib-btn--ghost ib-btn--xs"
+                  disabled={discoveringProjects}
+                  onClick={() => void onRefreshDiscovery()}
+                >
+                  <IconRefresh size={11} />
+                  {discoveringProjects ? "Scanning…" : "Rescan"}
+                </button>
+              )}
             </div>
             <p className="ib-empty-desc">
-              Point Intent Bridge at a repository so it can watch changes, ground
-              rough prompts in real files, and keep your glossary scoped.
+              Pick a folder with Finder or click any auto-detected repository
+              below — no path copy-pasting needed.
             </p>
             {canCallTools ? (
-              <form
-                onSubmit={handleBindSubmit}
-                style={{ display: "flex", flexDirection: "column", gap: 6 }}
-              >
-                <input
-                  type="text"
-                  className="ib-input ib-input--mono"
-                  placeholder="/path/to/your/project"
-                  value={bindPath}
-                  onChange={(event) => {
-                    setBindPath(event.target.value);
-                    if (bindError) setBindError(null);
-                  }}
-                  disabled={binding}
-                />
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {canPickFolder && (
+                  <button
+                    type="button"
+                    className="ib-btn ib-btn--primary"
+                    style={{ width: "100%", justifyContent: "center" }}
+                    disabled={browsing || binding}
+                    onClick={() => void handleBrowseClick()}
+                  >
+                    <IconFolder size={13} />
+                    {browsing ? "Opening Finder…" : "Browse Folder in Finder…"}
+                  </button>
+                )}
+
+                {discoveredProjects.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span className="ib-section-label">
+                      Detected projects on this Mac
+                    </span>
+                    <div
+                      className="ib-project-list"
+                      style={{ maxHeight: 190, overflowY: "auto" }}
+                    >
+                      {discoveredProjects.slice(0, 12).map((project) => (
+                        <button
+                          key={project.canonicalRoot}
+                          type="button"
+                          disabled={binding || browsing}
+                          className="ib-project-item"
+                          onClick={() => void handleBindPath(project.canonicalRoot)}
+                        >
+                          <div className="ib-project-item-top">
+                            <span className="ib-project-item-name">
+                              {project.name}
+                            </span>
+                            <span className="ib-project-item-meta">
+                              {project.source === "workspace"
+                                ? "Active workspace"
+                                : project.markers.slice(0, 2).join(" · ") ||
+                                  (project.isGitRepo ? "Git" : "Folder")}
+                            </span>
+                          </div>
+                          <div className="ib-project-item-path">
+                            {project.canonicalRoot}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {bindError && (
                   <div className="ib-xs" style={{ color: "var(--ib-err-fg)" }}>
                     {bindError}
                   </div>
                 )}
-                <div className="ib-row" style={{ justifyContent: "flex-end" }}>
-                  <button
-                    type="submit"
-                    className="ib-btn ib-btn--primary"
-                    disabled={binding || !bindPath.trim()}
+
+                <details className="ib-disclosure">
+                  <summary style={{ fontSize: 11 }}>
+                    Or paste a folder path manually…
+                  </summary>
+                  <form
+                    onSubmit={handleBindSubmit}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                      marginTop: 6,
+                    }}
                   >
-                    {binding ? "Scanning…" : "Bind Project"}
-                  </button>
-                </div>
-              </form>
+                    <input
+                      type="text"
+                      className="ib-input ib-input--mono"
+                      placeholder="/path/to/your/project"
+                      value={bindPath}
+                      onChange={(event) => {
+                        setBindPath(event.target.value);
+                        if (bindError) setBindError(null);
+                      }}
+                      disabled={binding || browsing}
+                    />
+                    <div className="ib-row" style={{ justifyContent: "flex-end" }}>
+                      <button
+                        type="submit"
+                        className="ib-btn ib-btn--primary ib-btn--xs"
+                        disabled={binding || browsing || !bindPath.trim()}
+                      >
+                        {binding ? "Scanning…" : "Open Path"}
+                      </button>
+                    </div>
+                  </form>
+                </details>
+              </div>
             ) : (
               <div className="ib-xs ib-muted">
                 Tool access is unavailable in this host view.
@@ -696,7 +830,12 @@ export function TranslateTab({
             {/* Editable Senior Prompt */}
             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
               <div className="ib-row-between">
-                <span className="ib-section-label">Senior-level prompt</span>
+                <div className="ib-row" style={{ gap: 6 }}>
+                  <span className="ib-section-label">Senior-level prompt</span>
+                  <span className="ib-xs ib-subtle ib-mono">
+                    {seniorWordCount}w
+                  </span>
+                </div>
                 <label className="ib-checkbox">
                   <input
                     type="checkbox"

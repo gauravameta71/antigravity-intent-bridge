@@ -7,6 +7,7 @@ import {
   type App as McpApp,
 } from "@modelcontextprotocol/ext-apps/react";
 import type {
+  DiscoveredProject,
   GlossaryEntry,
   GoldfishMode,
   Preferences,
@@ -23,12 +24,15 @@ import {
   cancelTranslation,
   copyToClipboard,
   deleteGlossaryEntry,
+  discoverProjects,
+  extractHostWorkspaceRoot,
   formatOutgoingPrompt,
   getHostCapabilitiesSummary,
   getTranslationStatus,
   getWorkspaceState,
   listGlossary,
   openFileInSidePane,
+  pickProjectFolder,
   prepareGoldfishAudit,
   prepareTranslation,
   refreshProjectScan,
@@ -132,6 +136,10 @@ export function App() {
   const [feedbackBanner, setFeedbackBanner] = useState<FeedbackBanner | null>(
     null,
   );
+  const [discoveredProjects, setDiscoveredProjects] = useState<
+    DiscoveredProject[]
+  >([]);
+  const [discoveringProjects, setDiscoveringProjects] = useState(false);
   const [savedMappingKeys, setSavedMappingKeys] = useState<Set<string>>(
     () => new Set(),
   );
@@ -142,6 +150,7 @@ export function App() {
     seq: number;
   } | null>(null);
   const toolProjectSeqRef = useRef(0);
+  const hostWorkspaceRootRef = useRef<string | undefined>(undefined);
   const pendingInitialPromptRef = useRef<string | null>(null);
   const prefsSeededRef = useRef(false);
   const inMemoryPromptsRef = useRef<Map<string, InMemoryPromptBundle>>(
@@ -199,6 +208,10 @@ export function App() {
 
       createdApp.onhostcontextchanged = (ctx) => {
         applyContextStyles(ctx);
+        const extracted = extractHostWorkspaceRoot(ctx);
+        if (extracted) {
+          hostWorkspaceRootRef.current = extracted;
+        }
       };
 
       createdApp.onerror = (err) => {
@@ -211,7 +224,12 @@ export function App() {
 
   useEffect(() => {
     if (!app || !isConnected) return;
-    applyContextStyles(app.getHostContext());
+    const ctx = app.getHostContext();
+    applyContextStyles(ctx);
+    const extracted = extractHostWorkspaceRoot(ctx);
+    if (extracted) {
+      hostWorkspaceRootRef.current = extracted;
+    }
   }, [app, isConnected]);
 
   const { canCallTools, canSendMessage, canUpdateContext } =
@@ -323,6 +341,19 @@ export function App() {
     [],
   );
 
+  const runProjectDiscovery = useCallback(async (client: McpApp) => {
+    if (!client.getHostCapabilities()?.serverTools) return;
+    setDiscoveringProjects(true);
+    try {
+      const res = await discoverProjects(client, hostWorkspaceRootRef.current);
+      setDiscoveredProjects(res.discoveredProjects);
+    } catch {
+      // Discovery is best-effort; never block main UI.
+    } finally {
+      setDiscoveringProjects(false);
+    }
+  }, []);
+
   const loadWorkspace = useCallback(
     async (
       client: McpApp,
@@ -334,9 +365,16 @@ export function App() {
         return;
       }
       try {
-        const state = await getWorkspaceState(client, projectId);
+        const state = await getWorkspaceState(
+          client,
+          projectId,
+          hostWorkspaceRootRef.current,
+        );
         applyWorkspacePayload(state, options);
         await loadGlossaryEntries(client, state.activeProject?.projectId);
+        if (!state.activeProject) {
+          void runProjectDiscovery(client);
+        }
         setAppError(null);
       } catch (err) {
         setAppError(err instanceof Error ? err.message : String(err));
@@ -344,7 +382,7 @@ export function App() {
         setLoadingInitial(false);
       }
     },
-    [applyWorkspacePayload, loadGlossaryEntries],
+    [applyWorkspacePayload, loadGlossaryEntries, runProjectDiscovery],
   );
 
   const initialLoadedRef = useRef(false);
@@ -560,6 +598,38 @@ export function App() {
     [app, canCallTools, flushSeniorPrompt, applyWorkspacePayload, loadGlossaryEntries],
   );
 
+  const handleBrowseFolder = useCallback(async () => {
+    if (!app || !canCallTools) {
+      throw new Error("Folder picker is unavailable in this view.");
+    }
+    await flushSeniorPrompt();
+    const res = await pickProjectFolder(app);
+    if (res.cancelled) {
+      return;
+    }
+    setCrossWorkspaceNote(null);
+    setGoldfishError(null);
+    setReplyToDraftId(null);
+    setSavedMappingKeys(new Set());
+    setFeedbackBanner({
+      tone: "ok",
+      text: `Switched to ${res.activeProject?.name ?? res.canonicalRoot}.`,
+    });
+    applyWorkspacePayload(res, { syncDraft: true });
+    await loadGlossaryEntries(app, res.projectId);
+  }, [
+    app,
+    canCallTools,
+    flushSeniorPrompt,
+    applyWorkspacePayload,
+    loadGlossaryEntries,
+  ]);
+
+  const handleRefreshDiscovery = useCallback(async () => {
+    if (!app || !canCallTools) return;
+    await runProjectDiscovery(app);
+  }, [app, canCallTools, runProjectDiscovery]);
+
   const handleTranslate = useCallback(
     async (override?: {
       rawText?: string;
@@ -588,12 +658,15 @@ export function App() {
       let dispatchedOk = false;
 
       try {
+        const activeWorkspaceRoot =
+          workspace?.detectedWorkspaceRoots?.[0] ?? hostWorkspaceRootRef.current;
         const prepared = await prepareTranslation(app, {
           projectId: activeProject.projectId,
           rawText,
           depth,
           goldfishMode: effectiveGoldfish,
           ...(effectiveReplyTo ? { replyToDraftId: effectiveReplyTo } : {}),
+          ...(activeWorkspaceRoot ? { activeWorkspaceRoot } : {}),
         });
         preparedDraftId = prepared.draft.draftId;
 
@@ -972,11 +1045,17 @@ export function App() {
       <HeaderBar
         activeProject={activeProject}
         recentProjects={workspace?.recentProjects ?? []}
+        discoveredProjects={discoveredProjects}
+        detectedWorkspaceRoots={workspace?.detectedWorkspaceRoots ?? []}
+        discoveringProjects={discoveringProjects}
+        canPickFolder={workspace?.canPickFolder ?? false}
         delta={workspace?.delta ?? null}
         activeTab={activeTab}
         canCallTools={canCallTools}
         onTabChange={handleTabChange}
         onSelectProject={handleSelectProject}
+        onBrowseFolder={handleBrowseFolder}
+        onRefreshDiscovery={handleRefreshDiscovery}
       />
 
       {connectError && (
@@ -1014,6 +1093,10 @@ export function App() {
       ) : activeTab === "translate" ? (
         <TranslateTab
           activeProject={activeProject}
+          discoveredProjects={discoveredProjects}
+          detectedWorkspaceRoots={workspace?.detectedWorkspaceRoots ?? []}
+          discoveringProjects={discoveringProjects}
+          canPickFolder={workspace?.canPickFolder ?? false}
           delta={workspace?.delta ?? null}
           draft={draft}
           preferences={preferences}
@@ -1035,6 +1118,8 @@ export function App() {
           onGoldfishModeChange={setGoldfishMode}
           onClearReplyTo={() => setReplyToDraftId(null)}
           onSelectProject={handleSelectProject}
+          onBrowseFolder={handleBrowseFolder}
+          onRefreshDiscovery={handleRefreshDiscovery}
           onTranslate={handleTranslate}
           onCancelDraft={handleCancelDraft}
           onRetryDraft={handleRetryDraft}

@@ -418,22 +418,40 @@ export function ContextTab({
               />
             </div>
 
-            <label className="ib-checkbox" style={{ paddingTop: 14 }}>
-              <input
-                type="checkbox"
-                disabled={!canCallTools}
-                checked={preferences.autoArchiveTranslator}
-                onChange={(event) =>
-                  void runAction("prefs", async () => {
-                    await onSavePreferences({
-                      autoArchiveTranslator: event.target.checked,
-                    });
-                    return "Auto-archive preference saved.";
-                  })
-                }
-              />
-              <span>Auto-archive runs</span>
-            </label>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 10 }}>
+              <label className="ib-checkbox">
+                <input
+                  type="checkbox"
+                  disabled={!canCallTools}
+                  checked={preferences.autoFollowWorkspace}
+                  onChange={(event) =>
+                    void runAction("prefs", async () => {
+                      await onSavePreferences({
+                        autoFollowWorkspace: event.target.checked,
+                      });
+                      return "Workspace auto-follow preference saved.";
+                    })
+                  }
+                />
+                <span>Auto-follow active workspace</span>
+              </label>
+              <label className="ib-checkbox">
+                <input
+                  type="checkbox"
+                  disabled={!canCallTools}
+                  checked={preferences.autoArchiveTranslator}
+                  onChange={(event) =>
+                    void runAction("prefs", async () => {
+                      await onSavePreferences({
+                        autoArchiveTranslator: event.target.checked,
+                      });
+                      return "Auto-archive preference saved.";
+                    })
+                  }
+                />
+                <span>Auto-archive runs</span>
+              </label>
+            </div>
           </div>
         </div>
       </div>

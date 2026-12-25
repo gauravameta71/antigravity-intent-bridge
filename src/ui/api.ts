@@ -1,5 +1,6 @@
 import type { App as McpApp } from "@modelcontextprotocol/ext-apps";
 import type {
+  DiscoveredProject,
   GlossaryEntry,
   Preferences,
   PrepareGoldfishAuditResult,
@@ -134,15 +135,42 @@ export async function callTool<T>(
   }
 }
 
+export function extractHostWorkspaceRoot(
+  ctx: ReturnType<McpApp["getHostContext"]> | unknown,
+): string | undefined {
+  if (!isPlainObject(ctx)) return undefined;
+  const candidates: unknown[] = [
+    ctx.workspaceRoot,
+    ctx.workspacePath,
+    ctx.projectRoot,
+    ctx.cwd,
+    ctx.rootUri,
+  ];
+  if (Array.isArray(ctx.workspaceFolders) && ctx.workspaceFolders.length > 0) {
+    const first = ctx.workspaceFolders[0];
+    if (typeof first === "string") {
+      candidates.push(first);
+    } else if (isPlainObject(first)) {
+      candidates.push(first.uri, first.path);
+    }
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return undefined;
+}
+
 export function getWorkspaceState(
   app: McpApp,
   projectId?: string,
+  detectedWorkspaceRoot?: string,
 ): Promise<WorkspaceState> {
-  return callTool<WorkspaceState>(
-    app,
-    "get_workspace_state",
-    projectId ? { projectId } : {},
-  );
+  const args: Record<string, unknown> = {};
+  if (projectId) args.projectId = projectId;
+  if (detectedWorkspaceRoot) args.detectedWorkspaceRoot = detectedWorkspaceRoot;
+  return callTool<WorkspaceState>(app, "get_workspace_state", args);
 }
 
 export function selectProject(
@@ -156,6 +184,40 @@ export function selectProject(
   }
 > {
   return callTool(app, "select_project", { projectRoot });
+}
+
+export function discoverProjects(
+  app: McpApp,
+  detectedWorkspaceRoot?: string,
+): Promise<{
+  activeWorkspaceRoots: string[];
+  discoveredProjects: DiscoveredProject[];
+  canPickFolder: boolean;
+}> {
+  return callTool(
+    app,
+    "discover_projects",
+    detectedWorkspaceRoot ? { detectedWorkspaceRoot } : {},
+  );
+}
+
+export function pickProjectFolder(
+  app: McpApp,
+  defaultLocation?: string,
+): Promise<
+  | { cancelled: true }
+  | (WorkspaceState & {
+      cancelled: false;
+      projectId: string;
+      canonicalRoot: string;
+      egmBootstrapCommand: string;
+    })
+> {
+  return callTool(
+    app,
+    "pick_project_folder",
+    defaultLocation ? { defaultLocation } : {},
+  );
 }
 
 export function saveProductContext(

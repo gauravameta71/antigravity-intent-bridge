@@ -18,6 +18,8 @@ const MODEL_ONLY_TOOLS = [
 const APP_ONLY_TOOLS = [
   "get_workspace_state",
   "select_project",
+  "discover_projects",
+  "pick_project_folder",
   "save_product_context",
   "refresh_project_scan",
   "prepare_translation",
@@ -83,7 +85,7 @@ function createSampleRepo(t: test.TestContext): {
 
 async function createConnectedFixture(
   t: test.TestContext,
-  opts?: { appHtmlContent?: string },
+  opts?: { appHtmlContent?: string; enableEnvAutoDetect?: boolean },
 ) {
   const baseDir = makeTempDir(t, "ib-server-data-");
   const dataDir = path.join(baseDir, "data");
@@ -97,6 +99,7 @@ async function createConnectedFixture(
   const { server, dispose } = createIntentBridgeServer({
     dataDir,
     appHtmlPath: htmlPath,
+    enableEnvAutoDetect: opts?.enableEnvAutoDetect ?? false,
   });
 
   const [clientTransport, serverTransport] =
@@ -151,13 +154,13 @@ function assertNoTokenLeak(value: unknown, label: string): void {
   );
 }
 
-test("registers exact 17 tools with expected _meta.ui visibility and removes spike tools", async (t) => {
+test("registers exact 19 tools with expected _meta.ui visibility and removes spike tools", async (t) => {
   const { client } = await createConnectedFixture(t);
   const { tools } = await client.listTools();
 
   const names = tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, EXPECTED_TOOLS);
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 19);
   assert.equal(names.includes("spike_prepare"), false);
   assert.equal(names.includes("spike_status"), false);
   assert.equal(names.includes("spike_record"), false);
@@ -632,6 +635,7 @@ test("glossary, preferences, refresh, update_draft_text, and cancel_translation 
   );
   assert.deepEqual(savedPrefs.preferences, {
     autoArchiveTranslator: false,
+    autoFollowWorkspace: true,
     defaultDepth: "senior_spec",
     defaultGoldfishMode: "auto",
     timeoutSeconds: 120,
@@ -737,4 +741,56 @@ test("readResource serves ui://intent-bridge/app.html with mcp-app MIME type and
   assert.equal(overrideContent.mimeType, "text/html;profile=mcp-app");
   assert.ok("text" in overrideContent);
   assert.match(overrideContent.text, /Override App HTML/);
+});
+
+test("get_workspace_state auto-binds detectedWorkspaceRoot, respects manual switch, and discover_projects surfaces active roots", async (t) => {
+  const { client } = await createConnectedFixture(t);
+  const repoA = createSampleRepo(t);
+  const repoB = createSampleRepo(t);
+
+  // First open with detectedWorkspaceRoot auto-binds repoA.
+  const ws1 = parseJsonResult(
+    await client.callTool({
+      name: "get_workspace_state",
+      arguments: { detectedWorkspaceRoot: repoA.root },
+    }),
+  );
+  assert.equal(
+    (ws1.activeProject as { canonicalRoot: string }).canonicalRoot,
+    repoA.canonicalRoot,
+  );
+  assert.ok(
+    (ws1.detectedWorkspaceRoots as string[]).includes(repoA.canonicalRoot),
+  );
+
+  // User manually switches to repoB; polling with same detectedWorkspaceRoot must NOT snap back to repoA.
+  await client.callTool({
+    name: "select_project",
+    arguments: { projectRoot: repoB.root },
+  });
+  const ws2 = parseJsonResult(
+    await client.callTool({
+      name: "get_workspace_state",
+      arguments: { detectedWorkspaceRoot: repoA.root },
+    }),
+  );
+  assert.equal(
+    (ws2.activeProject as { canonicalRoot: string }).canonicalRoot,
+    repoB.canonicalRoot,
+  );
+
+  // discover_projects surfaces detectedWorkspaceRoot with source === 'workspace'.
+  const discovered = parseJsonResult(
+    await client.callTool({
+      name: "discover_projects",
+      arguments: { detectedWorkspaceRoot: repoA.root },
+    }),
+  );
+  const projects = discovered.discoveredProjects as Array<{
+    canonicalRoot: string;
+    source: string;
+  }>;
+  const match = projects.find((p) => p.canonicalRoot === repoA.canonicalRoot);
+  assert.ok(match, "Expected detectedWorkspaceRoot in discover_projects");
+  assert.equal(match.source, "workspace");
 });
