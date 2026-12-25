@@ -1,8 +1,9 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="Intent Bridge Logo" width="88" height="88" />
+  <img src="assets/logo.svg" alt="Intent Bridge Logo" width="84" height="84" />
   <h1>Intent Bridge</h1>
   <p>
-    <strong>Turn rough ideas, typos, and voice dictation into repo-grounded, senior-engineer prompts — right inside Google Antigravity's side pane.</strong>
+    <strong>Build like a senior engineer. Think like yourself.</strong><br />
+    Turn rough ideas, typos, and voice dictation into repo-grounded, senior-engineer prompts — right inside Google Antigravity's side pane.
   </p>
 
   <p>
@@ -15,13 +16,26 @@
   </p>
 
   <p>
+    <a href="#watch-the-explainer">Explainer Video</a> &nbsp;·&nbsp;
     <a href="#why-intent-bridge">Why Intent Bridge</a> &nbsp;·&nbsp;
     <a href="#key-capabilities">Capabilities</a> &nbsp;·&nbsp;
     <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
     <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
     <a href="#modes--controls">Modes</a> &nbsp;·&nbsp;
-    <a href="#security-model">Security</a> &nbsp;·&nbsp;
-    <a href="#development">Development</a>
+    <a href="#security-model">Security</a>
+  </p>
+</div>
+
+<br />
+
+<div align="center" id="watch-the-explainer">
+  <a href="assets/intent-bridge-explainer.mp4">
+    <img src="assets/video-poster.png" alt="Watch the Intent Bridge 38-second explainer video" width="100%" />
+  </a>
+  <p>
+    <sub>
+      <strong>▶ <a href="assets/intent-bridge-explainer.mp4">Watch the Explainer Video (0:38 · 1080p 60fps)</a></strong> — see how Intent Bridge turns rough prompts into repo-verified, audited specs inside Antigravity.
+    </sub>
   </p>
 </div>
 
@@ -32,6 +46,19 @@
 Coding agents are only as good as the prompt they receive — yet when you are moving fast, dictating by voice, or frustrated by a stubborn bug, stopping to look up exact file paths, write acceptance criteria, and list edge cases breaks your flow.
 
 **Intent Bridge** sits quietly in Antigravity's side pane, watches your repository in real time via a local MCP server (**Elephant Engine**), translates your rough input inside an isolated background thread using your existing Antigravity subscription (**zero external API keys**), audits the result for hidden gaps (**Goldfish Check**), and hands you an editable, repo-verified prompt ready to send to your active chat in one click.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="assets/preview-workspace.png" alt="Intent Bridge side pane inside Google Antigravity" width="100%" />
+      <p align="center"><sub><strong>1. Calm Side-Pane Launchpad</strong> — Auto-tracks your active repo, git branch, and dirty files right next to your chat.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="assets/preview-goldfish.png" alt="Grounded senior prompt with verified file chips and Goldfish audit" width="100%" />
+      <p align="center"><sub><strong>2. Repo-Verified Prompt + Goldfish Audit</strong> — Surfaces exact file chips, hard constraints, and clickable gap-closing questions before any code is touched.</sub></p>
+    </td>
+  </tr>
+</table>
 
 | Rough Input You Type or Dictate | Grounded Prompt Intent Bridge Produces |
 | :--- | :--- |
@@ -165,19 +192,24 @@ Intent Bridge is built for production repositories with defence-in-depth secret 
 ```text
 intent-bridge/
 ├── assets/
-│   └── logo.svg                 # Plugin icon & brand mark
+│   ├── logo.svg                     # Plugin icon & brand mark
+│   ├── intent-bridge-explainer.mp4  # 1080p 60fps launch explainer video
+│   ├── video-poster.png             # Clickable README video thumbnail
+│   ├── preview-workspace.png        # Side-pane workspace showcase
+│   ├── preview-goldfish.png         # Grounded prompt & Goldfish audit preview
+│   └── banner-footer.png            # Closing brand banner
 ├── plugin/
-│   ├── plugin.json              # Antigravity plugin manifest
-│   ├── mcp_config.json          # Local stdio MCP server config
-│   └── skills/                  # Companion manual-only skills (egm-bootstrap)
+│   ├── plugin.json                  # Antigravity plugin manifest
+│   ├── mcp_config.json              # Local stdio MCP server config
+│   └── skills/                      # Companion manual-only skills (egm-bootstrap)
 ├── scripts/
-│   ├── build-server.mjs         # esbuild server bundler
-│   └── install-plugin.mjs       # Safe installer to ~/.gemini/config/plugins/intent-bridge
+│   ├── build-server.mjs             # esbuild server bundler
+│   └── install-plugin.mjs           # Safe installer to ~/.gemini/config/plugins/intent-bridge
 ├── src/
-│   ├── shared/types.ts          # Shared TypeScript contracts & defaults
-│   ├── server/                  # MCP server, Elephant Engine, redaction, matching, storage, drafts
-│   └── ui/                      # React 19 side-pane app (Translate, Context, Glossary, History)
-└── test/                        # 65 automated unit & MCP integration tests (node:test)
+│   ├── shared/types.ts              # Shared TypeScript contracts & defaults
+│   ├── server/                      # MCP server, Elephant Engine, redaction, matching, storage, drafts
+│   └── ui/                          # React 19 side-pane app (Translate, Context, Glossary, History)
+└── test/                            # 65 automated unit & MCP integration tests (node:test)
 ```
 
 </details>
@@ -205,3 +237,9 @@ npm run install-plugin
 ## License
 
 Released under the [MIT License](LICENSE).
+
+<br />
+
+<div align="center">
+  <img src="assets/banner-footer.png" alt="Intent Bridge — Build like a senior engineer. Think like yourself." width="100%" />
+</div>

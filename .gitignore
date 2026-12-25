@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .superpowers/
+docs/launch-video/
 .DS_Store
 ._*
 *.log
