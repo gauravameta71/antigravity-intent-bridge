@@ -19,10 +19,11 @@ import { WatcherManager } from "./elephant.js";
 import { matchCandidateFiles, matchGlossaryEntries } from "./matching.js";
 import {
   buildActiveChatFallbackPrompt,
+  buildContextPackPrompt,
   buildGoldfishAuditPrompt,
   buildTranslatorPrompt,
 } from "./prompts.js";
-import { isSecretPath, verifyChildPath } from "./redaction.js";
+import { isSecretPath, redactText, verifyChildPath } from "./redaction.js";
 import { Store } from "./storage.js";
 
 const MAX_RAW_TEXT_BYTES = 32 * 1024;
@@ -296,10 +297,15 @@ export class DraftManager {
       }
     }
 
-    const { delta, brief } = await this.watcher.recordPromptSnapshot(projectId);
-    const matchedFiles = matchCandidateFiles(rawText, brief.folderMap, 15);
+    const redactedRawText = redactText(rawText);
+    const { delta, brief, git, allFiles } =
+      await this.watcher.recordPromptSnapshot(projectId);
+    const searchableFiles = Array.from(
+      new Set([...allFiles, ...git.dirtyFiles, ...brief.folderMap]),
+    );
+    const matchedFiles = matchCandidateFiles(redactedRawText, searchableFiles, 15);
     const glossary = this.store.listGlossary(projectId);
-    const matchedGlossary = matchGlossaryEntries(rawText, glossary);
+    const matchedGlossary = matchGlossaryEntries(redactedRawText, glossary);
 
     let crossWorkspaceNote: string | undefined;
     if (activeWorkspaceRoot) {
@@ -319,7 +325,7 @@ export class DraftManager {
       projectId,
       projectRoot: brief.canonicalRoot,
       status: "pending",
-      rawText,
+      rawText: redactedRawText,
       depth,
       goldfishMode,
       ...(replyToDraftId ? { replyToDraftId } : {}),
@@ -337,19 +343,20 @@ export class DraftManager {
       projectRoot: brief.canonicalRoot,
       draftId,
       callbackToken,
-      rawText,
+      rawText: redactedRawText,
       depth,
       goldfishMode,
       brief,
       delta,
       matchedFiles,
       matchedGlossary,
+      strictNoRepoReads: prefs.strictNoRepoReads,
       ...(previousDraftContext ? { previousDraft: previousDraftContext } : {}),
       ...(crossWorkspaceNote ? { crossWorkspaceNote } : {}),
     });
 
     const activeChatFallbackPrompt = buildActiveChatFallbackPrompt(
-      rawText,
+      redactedRawText,
       brief,
       delta,
       matchedFiles,
@@ -408,6 +415,7 @@ export class DraftManager {
       callbackToken: finalToken,
       seniorPrompt: updated.result!.seniorPrompt,
       referencedFiles: updated.result!.referencedFiles,
+      strictNoRepoReads: this.store.getPreferences().strictNoRepoReads,
     });
 
     return { draft: updated, auditPrompt };
@@ -481,6 +489,12 @@ export class DraftManager {
     if (draft.status !== "pending" && draft.status !== "translating") {
       throw new Error(
         `Draft ${data.draftId} is already in status "${draft.status}"; ignoring translation result.`,
+      );
+    }
+    if (this.isCallbackExpired(draft)) {
+      this.markDraftTimedOut(draft);
+      throw new Error(
+        `Callback token expired for draft ${data.draftId}; start a fresh translation.`,
       );
     }
     if (!tokensEqual(data.callbackToken, draft.callbackToken)) {
@@ -567,6 +581,12 @@ export class DraftManager {
         `Draft ${data.draftId} is not awaiting a Goldfish audit (status: "${draft.status}").`,
       );
     }
+    if (this.isCallbackExpired(draft)) {
+      this.markDraftTimedOut(draft);
+      throw new Error(
+        `Goldfish callback token expired for draft ${data.draftId}; re-run audit.`,
+      );
+    }
     if (!tokensEqual(data.callbackToken, draft.goldfishCallbackToken)) {
       throw new Error(
         `Invalid Goldfish callbackToken for draft ${data.draftId}.`,
@@ -651,6 +671,82 @@ export class DraftManager {
   }
 
   getStatus(draftId: string): DraftRecord | null {
-    return this.store.getDraft(draftId);
+    const draft = this.store.getDraft(draftId);
+    return draft ? this.expireStaleDraftIfNeeded(draft) : null;
+  }
+
+  expireStaleDraftIfNeeded(draft: DraftRecord): DraftRecord {
+    if (
+      draft.status !== "pending" &&
+      draft.status !== "translating" &&
+      draft.status !== "goldfish_pending"
+    ) {
+      return draft;
+    }
+    const prefs = this.store.getPreferences();
+    const staleThresholdMs = Math.max(prefs.timeoutSeconds * 2, 180) * 1000;
+    const refMs = Date.parse(draft.updatedAt || draft.createdAt);
+    if (!Number.isNaN(refMs) && Date.now() - refMs > staleThresholdMs) {
+      return this.markDraftTimedOut(draft);
+    }
+    return draft;
+  }
+
+  async exportContextPack(input: {
+    projectId: string;
+    rawText: string;
+    depth?: TranslationDepth;
+  }): Promise<{ contextPack: string; matchedFiles: string[] }> {
+    const project = this.store.getProject(input.projectId);
+    if (!project) {
+      throw new Error(`Unknown projectId: ${input.projectId}`);
+    }
+    const prefs = this.store.getPreferences();
+    const depth: TranslationDepth = input.depth ?? prefs.defaultDepth;
+    const redactedRawText = redactText(input.rawText.trim());
+    if (!redactedRawText) {
+      throw new Error("rawText must not be empty.");
+    }
+    const { delta, brief, git, allFiles } =
+      await this.watcher.recordPromptSnapshot(input.projectId);
+    const searchableFiles = Array.from(
+      new Set([...allFiles, ...git.dirtyFiles, ...brief.folderMap]),
+    );
+    const matchedFiles = matchCandidateFiles(
+      redactedRawText,
+      searchableFiles,
+      15,
+    );
+    const glossary = this.store.listGlossary(input.projectId);
+    const matchedGlossary = matchGlossaryEntries(redactedRawText, glossary);
+    const contextPack = buildContextPackPrompt({
+      rawText: redactedRawText,
+      depth,
+      brief,
+      delta,
+      matchedFiles,
+      matchedGlossary,
+    });
+    return { contextPack, matchedFiles };
+  }
+
+  private isCallbackExpired(draft: DraftRecord): boolean {
+    const prefs = this.store.getPreferences();
+    const ttlMs = Math.max(prefs.timeoutSeconds * 3, 600) * 1000;
+    const refMs = Date.parse(draft.updatedAt || draft.createdAt);
+    if (Number.isNaN(refMs)) return true;
+    return Date.now() - refMs > ttlMs;
+  }
+
+  private markDraftTimedOut(draft: DraftRecord): DraftRecord {
+    const updated: DraftRecord = {
+      ...draft,
+      status: "failed",
+      error:
+        "Translation timed out or was interrupted. Click Retry or Copy Context Pack.",
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.saveDraft(updated);
+    return updated;
   }
 }

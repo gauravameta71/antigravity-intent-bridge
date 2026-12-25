@@ -180,4 +180,43 @@ describe("matchGlossaryEntries", () => {
       ["g-single"],
     );
   });
+
+  it("supports Unicode and mixed-language glossary phrases and file matching", () => {
+    const entries: GlossaryEntry[] = [
+      makeEntry({
+        id: "g-hi",
+        rawPhrase: "लॉगिन ठीक करो",
+        engineeringMeaning: "Fix authentication login validation",
+        kind: "phrase",
+      }),
+      makeEntry({
+        id: "g-fr",
+        rawPhrase: "résumé parser",
+        engineeringMeaning: "CV/resume PDF extraction pipeline",
+        kind: "phrase",
+      }),
+    ];
+
+    const matchedHi = matchGlossaryEntries(
+      "please यार लॉगिन ठीक करो जल्दी",
+      entries,
+    );
+    assert.deepEqual(
+      matchedHi.map((e) => e.id),
+      ["g-hi"],
+    );
+
+    const matchedFr = matchGlossaryEntries(
+      "update the résumé parser module",
+      entries,
+    );
+    assert.deepEqual(
+      matchedFr.map((e) => e.id),
+      ["g-fr"],
+    );
+
+    const files = ["src/résumé/parser.ts", "src/billing/invoice.ts"];
+    const ranked = matchCandidateFiles("fix résumé parser bug", files);
+    assert.equal(ranked[0], "src/résumé/parser.ts");
+  });
 });

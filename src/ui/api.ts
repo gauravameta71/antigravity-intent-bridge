@@ -9,6 +9,7 @@ import type {
   ProjectDelta,
   ProjectRecord,
   ReferencedFile,
+  TranslationDepth,
   UiDraftRecord,
   UpsertGlossaryInput,
   WorkspaceState,
@@ -189,16 +190,16 @@ export function selectProject(
 export function discoverProjects(
   app: McpApp,
   detectedWorkspaceRoot?: string,
+  forceRefresh?: boolean,
 ): Promise<{
   activeWorkspaceRoots: string[];
   discoveredProjects: DiscoveredProject[];
   canPickFolder: boolean;
 }> {
-  return callTool(
-    app,
-    "discover_projects",
-    detectedWorkspaceRoot ? { detectedWorkspaceRoot } : {},
-  );
+  const args: Record<string, unknown> = {};
+  if (detectedWorkspaceRoot) args.detectedWorkspaceRoot = detectedWorkspaceRoot;
+  if (forceRefresh) args.forceRefresh = true;
+  return callTool(app, "discover_projects", args);
 }
 
 export function pickProjectFolder(
@@ -341,6 +342,22 @@ export function savePreferences(
   patch: Partial<Preferences>,
 ): Promise<{ preferences: Preferences }> {
   return callTool(app, "save_preferences", { ...patch });
+}
+
+export function exportContextPack(
+  app: McpApp,
+  input: {
+    projectId: string;
+    rawText: string;
+    depth?: TranslationDepth;
+  },
+): Promise<{ contextPack: string; matchedFiles: string[] }> {
+  const args: Record<string, unknown> = {
+    projectId: input.projectId,
+    rawText: input.rawText,
+  };
+  if (input.depth !== undefined) args.depth = input.depth;
+  return callTool(app, "export_context_pack", args);
 }
 
 export async function sendBackgroundPrompt(

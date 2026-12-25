@@ -570,6 +570,13 @@ export class WatcherManager {
     return this.watchers.size;
   }
 
+  getCachedFingerprints(
+    projectId: string,
+  ): Record<string, FileFingerprint> | null {
+    const entry = this.watchers.get(projectId);
+    return entry ? entry.lastFingerprints : null;
+  }
+
   async ensureWatching(
     projectId: string,
     canonicalRoot: string,
@@ -582,9 +589,10 @@ export class WatcherManager {
     return this.withProjectLock(projectId, async () => {
       const now = new Date().toISOString();
       const existing = this.store.getProject(projectId);
+      const gitPromise = readGitSnapshot(realRoot);
       const brief = scanElephantBrief(realRoot, existing?.userProductNote);
-      const git = await readGitSnapshot(realRoot);
       const fingerprints = buildFileFingerprintMap(realRoot);
+      const git = await gitPromise;
 
       const changeFeed = existing ? existing.changeFeed.slice(0, MAX_CHANGE_FEED) : [];
       const record: ProjectRecord = {
@@ -674,9 +682,12 @@ export class WatcherManager {
     });
   }
 
-  async recordPromptSnapshot(
-    projectId: string,
-  ): Promise<{ delta: ProjectDelta; git: GitSnapshot; brief: ElephantBrief }> {
+  async recordPromptSnapshot(projectId: string): Promise<{
+    delta: ProjectDelta;
+    git: GitSnapshot;
+    brief: ElephantBrief;
+    allFiles: string[];
+  }> {
     return this.withProjectLock(projectId, async () => {
       const entry = this.watchers.get(projectId);
       const existing = this.store.getProject(projectId);
@@ -686,9 +697,10 @@ export class WatcherManager {
 
       const canonicalRoot = entry?.canonicalRoot ?? existing!.canonicalRoot;
       const now = new Date().toISOString();
+      const gitPromise = readGitSnapshot(canonicalRoot);
       const brief = scanElephantBrief(canonicalRoot, existing?.userProductNote);
-      const git = await readGitSnapshot(canonicalRoot);
       const files = buildFileFingerprintMap(canonicalRoot);
+      const git = await gitPromise;
 
       const currSnapshot: PromptSnapshot = {
         capturedAt: now,
@@ -735,7 +747,7 @@ export class WatcherManager {
         this.store.saveProject(updated);
       }
 
-      return { delta, git, brief };
+      return { delta, git, brief, allFiles: Object.keys(files) };
     });
   }
 

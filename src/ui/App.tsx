@@ -25,6 +25,7 @@ import {
   copyToClipboard,
   deleteGlossaryEntry,
   discoverProjects,
+  exportContextPack,
   extractHostWorkspaceRoot,
   formatOutgoingPrompt,
   getHostCapabilitiesSummary,
@@ -55,6 +56,7 @@ const POLL_FAST_MS = 1200;
 const POLL_SLOW_MS = 2500;
 const POLL_BACKOFF_AFTER_MS = 15000;
 const EDIT_DEBOUNCE_MS = 500;
+const MAX_IN_MEMORY_PROMPTS = 10;
 
 interface InMemoryPromptBundle {
   translatorPrompt?: string;
@@ -149,7 +151,12 @@ export function App() {
     projectId: string;
     seq: number;
   } | null>(null);
+  const [hostWorkspaceSignal, setHostWorkspaceSignal] = useState<{
+    root: string;
+    seq: number;
+  } | null>(null);
   const toolProjectSeqRef = useRef(0);
+  const hostWorkspaceSeqRef = useRef(0);
   const hostWorkspaceRootRef = useRef<string | undefined>(undefined);
   const pendingInitialPromptRef = useRef<string | null>(null);
   const prefsSeededRef = useRef(false);
@@ -209,8 +216,13 @@ export function App() {
       createdApp.onhostcontextchanged = (ctx) => {
         applyContextStyles(ctx);
         const extracted = extractHostWorkspaceRoot(ctx);
-        if (extracted) {
+        if (extracted && extracted !== hostWorkspaceRootRef.current) {
           hostWorkspaceRootRef.current = extracted;
+          hostWorkspaceSeqRef.current += 1;
+          setHostWorkspaceSignal({
+            root: extracted,
+            seq: hostWorkspaceSeqRef.current,
+          });
         }
       };
 
@@ -341,18 +353,25 @@ export function App() {
     [],
   );
 
-  const runProjectDiscovery = useCallback(async (client: McpApp) => {
-    if (!client.getHostCapabilities()?.serverTools) return;
-    setDiscoveringProjects(true);
-    try {
-      const res = await discoverProjects(client, hostWorkspaceRootRef.current);
-      setDiscoveredProjects(res.discoveredProjects);
-    } catch {
-      // Discovery is best-effort; never block main UI.
-    } finally {
-      setDiscoveringProjects(false);
-    }
-  }, []);
+  const runProjectDiscovery = useCallback(
+    async (client: McpApp, forceRefresh = false) => {
+      if (!client.getHostCapabilities()?.serverTools) return;
+      setDiscoveringProjects(true);
+      try {
+        const res = await discoverProjects(
+          client,
+          hostWorkspaceRootRef.current,
+          forceRefresh,
+        );
+        setDiscoveredProjects(res.discoveredProjects);
+      } catch {
+        // Discovery is best-effort; never block main UI.
+      } finally {
+        setDiscoveringProjects(false);
+      }
+    },
+    [],
+  );
 
   const loadWorkspace = useCallback(
     async (
@@ -435,6 +454,43 @@ export function App() {
     toolProjectRequest,
     loadWorkspace,
     flushSeniorPrompt,
+  ]);
+
+  const lastAppliedHostWorkspaceSeqRef = useRef(0);
+  useEffect(() => {
+    if (
+      !app ||
+      !isConnected ||
+      !canCallTools ||
+      !initialLoadedRef.current ||
+      !hostWorkspaceSignal ||
+      hostWorkspaceSignal.seq === lastAppliedHostWorkspaceSeqRef.current
+    ) {
+      return;
+    }
+    lastAppliedHostWorkspaceSeqRef.current = hostWorkspaceSignal.seq;
+    if (!preferences.autoFollowWorkspace) {
+      return;
+    }
+    if (draft && isInFlightStatus(draft.status)) {
+      return;
+    }
+    void flushSeniorPrompt().finally(() => {
+      setCrossWorkspaceNote(null);
+      setGoldfishError(null);
+      setReplyToDraftId(null);
+      setSavedMappingKeys(new Set());
+      void loadWorkspace(app, undefined, { syncDraft: true });
+    });
+  }, [
+    app,
+    isConnected,
+    canCallTools,
+    hostWorkspaceSignal,
+    preferences.autoFollowWorkspace,
+    draft,
+    flushSeniorPrompt,
+    loadWorkspace,
   ]);
 
   const runDeepGoldfish = useCallback(
@@ -627,7 +683,7 @@ export function App() {
 
   const handleRefreshDiscovery = useCallback(async () => {
     if (!app || !canCallTools) return;
-    await runProjectDiscovery(app);
+    await runProjectDiscovery(app, true);
   }, [app, canCallTools, runProjectDiscovery]);
 
   const handleTranslate = useCallback(
@@ -674,6 +730,11 @@ export function App() {
           translatorPrompt: prepared.translatorPrompt,
           fallbackPrompt: prepared.activeChatFallbackPrompt,
         });
+        while (inMemoryPromptsRef.current.size > MAX_IN_MEMORY_PROMPTS) {
+          const oldestKey = inMemoryPromptsRef.current.keys().next().value;
+          if (oldestKey === undefined) break;
+          inMemoryPromptsRef.current.delete(oldestKey);
+        }
         setPromptCacheVersion((v) => v + 1);
 
         const dispatched = await sendBackgroundPrompt(
@@ -807,6 +868,40 @@ export function App() {
       }
     },
     [app, canSendMessage],
+  );
+
+  const handleCopyContextPack = useCallback(
+    async (rawTextOverride?: string) => {
+      if (!app || !canCallTools || !activeProject) return;
+      const text = (rawTextOverride ?? composerText).trim();
+      if (!text) {
+        setFeedbackBanner({
+          tone: "warn",
+          text: "Type a rough request first to build a context pack.",
+        });
+        return;
+      }
+      try {
+        const res = await exportContextPack(app, {
+          projectId: activeProject.projectId,
+          rawText: text,
+          depth,
+        });
+        const ok = await copyToClipboard(res.contextPack);
+        setFeedbackBanner({
+          tone: ok ? "ok" : "error",
+          text: ok
+            ? `Copied zero-quota Context Pack (${res.matchedFiles.length} matched file${res.matchedFiles.length === 1 ? "" : "s"}).`
+            : "Could not copy Context Pack to clipboard.",
+        });
+      } catch (err) {
+        setFeedbackBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [app, canCallTools, activeProject, composerText, depth],
   );
 
   const handleSeniorPromptEdit = useCallback(
@@ -1125,6 +1220,7 @@ export function App() {
           onRetryDraft={handleRetryDraft}
           onDismissDraft={handleDismissDraft}
           onCopyTranslatorPrompt={handleCopyTranslatorPrompt}
+          onCopyContextPack={handleCopyContextPack}
           onSendFallback={handleSendFallback}
           onSeniorPromptEdit={handleSeniorPromptEdit}
           onFlushSeniorPrompt={flushSeniorPrompt}

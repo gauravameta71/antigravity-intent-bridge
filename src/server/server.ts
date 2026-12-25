@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import type {
   DraftRecord,
+  FileFingerprint,
   HistorySummary,
   ProjectDelta,
   ProjectRecord,
@@ -34,7 +35,11 @@ import {
 } from "./elephant.js";
 import { truncateUtf8Bytes } from "./git.js";
 import { formatEgmBootstrapCommand } from "./prompts.js";
-import { validateProjectRoot, verifyChildPath } from "./redaction.js";
+import {
+  redactText,
+  validateProjectRoot,
+  verifyChildPath,
+} from "./redaction.js";
 import { computeProjectId, Store } from "./storage.js";
 
 const APP_URI = "ui://intent-bridge/app.html";
@@ -160,7 +165,10 @@ function toHistorySummary(draft: DraftRecord): HistorySummary {
   return summary;
 }
 
-function computeDeltaForProject(project: ProjectRecord): ProjectDelta {
+function computeDeltaForProject(
+  project: ProjectRecord,
+  cachedFiles?: Record<string, FileFingerprint> | null,
+): ProjectDelta {
   if (!project.lastPromptSnapshot) {
     return computeDelta(
       null,
@@ -173,7 +181,7 @@ function computeDeltaForProject(project: ProjectRecord): ProjectDelta {
       project.git,
     );
   }
-  const files = buildFileFingerprintMap(project.canonicalRoot);
+  const files = cachedFiles ?? buildFileFingerprintMap(project.canonicalRoot);
   return computeDelta(
     project.lastPromptSnapshot,
     {
@@ -385,9 +393,17 @@ export function createIntentBridgeServer(opts: {
     const projects = store.listProjects();
     const activeProject = resolveActiveProject(requestedProjectId);
     const recentProjects = projects.map(toProjectSummary);
-    const delta = activeProject ? computeDeltaForProject(activeProject) : null;
+    const delta = activeProject
+      ? computeDeltaForProject(
+          activeProject,
+          watcher.getCachedFingerprints(activeProject.projectId),
+        )
+      : null;
     const latestRaw = activeProject
       ? store.getLatestDraft(activeProject.projectId)
+      : null;
+    const latestChecked = latestRaw
+      ? drafts.expireStaleDraftIfNeeded(latestRaw)
       : null;
     const history = activeProject
       ? store
@@ -400,7 +416,7 @@ export function createIntentBridgeServer(opts: {
       recentProjects,
       detectedWorkspaceRoots,
       delta,
-      latestDraft: latestRaw ? redactDraftForUi(latestRaw) : null,
+      latestDraft: latestChecked ? redactDraftForUi(latestChecked) : null,
       history,
       preferences: store.getPreferences(),
       archiveStatus: archiver.getStatus(),
@@ -649,6 +665,7 @@ export function createIntentBridgeServer(opts: {
         "Auto-detect active IDE workspace roots and nearby local repositories without manual path entry.",
       inputSchema: z.object({
         detectedWorkspaceRoot: z.string().trim().min(1).max(4096).optional(),
+        forceRefresh: z.boolean().optional(),
       }),
       annotations: { readOnlyHint: true },
       _meta: { ui: { visibility: ["app"] } },
@@ -661,9 +678,10 @@ export function createIntentBridgeServer(opts: {
         const recentRoots = store
           .listProjects()
           .map((project) => project.canonicalRoot);
-        const discoveredProjects = discoverLocalProjects({
+        const discoveredProjects = await discoverLocalProjects({
           workspaceRoots: activeWorkspaceRoots,
           recentRoots,
+          forceRefresh: args.forceRefresh,
         });
         return jsonResult({
           activeWorkspaceRoots,
@@ -746,7 +764,7 @@ export function createIntentBridgeServer(opts: {
           throw new Error(`Unknown projectId: ${args.projectId}`);
         }
         const canonicalRoot = validateProjectRoot(project.canonicalRoot);
-        const trimmedNote = args.productNote.trim();
+        const trimmedNote = redactText(args.productNote.trim());
         const wroteToRepo = args.writeToRepo === true;
 
         if (wroteToRepo) {
@@ -793,7 +811,10 @@ export function createIntentBridgeServer(opts: {
     async (args) => {
       try {
         const project = await watcher.refreshNow(args.projectId);
-        const delta = computeDeltaForProject(project);
+        const delta = computeDeltaForProject(
+          project,
+          watcher.getCachedFingerprints(project.projectId),
+        );
         return jsonResult({ project, delta });
       } catch (err) {
         return errorResult(err);
@@ -1046,10 +1067,11 @@ export function createIntentBridgeServer(opts: {
     {
       title: "Save Preferences",
       description:
-        "Update Intent Bridge preferences such as auto-archive behavior, auto-follow workspace, default depth, Goldfish mode, and timeout.",
+        "Update Intent Bridge preferences such as auto-archive behavior, auto-follow workspace, strict no-repo-reads mode, default depth, Goldfish mode, and timeout.",
       inputSchema: z.object({
         autoArchiveTranslator: z.boolean().optional(),
         autoFollowWorkspace: z.boolean().optional(),
+        strictNoRepoReads: z.boolean().optional(),
         defaultDepth: TranslationDepthSchema.optional(),
         defaultGoldfishMode: GoldfishModeSchema.optional(),
         timeoutSeconds: z.number().int().min(15).max(600).optional(),
@@ -1060,6 +1082,32 @@ export function createIntentBridgeServer(opts: {
       try {
         const preferences = store.savePreferences(args);
         return jsonResult({ preferences });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  // 18. export_context_pack (app only)
+  registerAppTool(
+    server,
+    "export_context_pack",
+    {
+      title: "Export Context Pack",
+      description:
+        "Build a zero-quota, redacted Markdown context pack (rough request + matched files + recent git changes + glossary) for copying directly into any chat.",
+      inputSchema: z.object({
+        projectId: z.string().trim().min(1).max(128),
+        rawText: z.string().trim().min(1).max(32 * 1024),
+        depth: TranslationDepthSchema.optional(),
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async (args) => {
+      try {
+        const res = await drafts.exportContextPack(args);
+        return jsonResult(res);
       } catch (err) {
         return errorResult(err);
       }

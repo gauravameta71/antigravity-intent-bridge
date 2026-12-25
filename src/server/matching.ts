@@ -128,8 +128,9 @@ function splitCamelCase(input: string): string {
 
 function normalizePhrase(input: string): string {
   return splitCamelCase(input)
+    .normalize("NFKC")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 }
 
@@ -240,7 +241,8 @@ function hasBoundedMatch(
   leadingBoundaryClass: string,
 ): boolean {
   const pattern = new RegExp(
-    `(^|[^${leadingBoundaryClass}])${escapeRegExp(needle)}($|[^a-z0-9_.-])`,
+    `(^|[^${leadingBoundaryClass}])${escapeRegExp(needle)}($|[^\\p{L}\\p{N}_.-])`,
+    "u",
   );
   return pattern.test(haystack);
 }
@@ -254,12 +256,12 @@ function scoreFile(
 
   if (
     parsed.lowerPath &&
-    hasBoundedMatch(rawLower, parsed.lowerPath, "a-z0-9_./-")
+    hasBoundedMatch(rawLower, parsed.lowerPath, "\\p{L}\\p{N}_./-")
   ) {
     score += 10;
   } else if (
     parsed.lowerBaseWithExt.length >= 4 &&
-    hasBoundedMatch(rawLower, parsed.lowerBaseWithExt, "a-z0-9_.-")
+    hasBoundedMatch(rawLower, parsed.lowerBaseWithExt, "\\p{L}\\p{N}_.-")
   ) {
     score += 6;
   }

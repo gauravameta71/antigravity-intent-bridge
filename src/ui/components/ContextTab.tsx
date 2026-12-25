@@ -451,7 +451,31 @@ export function ContextTab({
                 />
                 <span>Auto-archive runs</span>
               </label>
+              <label className="ib-checkbox">
+                <input
+                  type="checkbox"
+                  disabled={!canCallTools}
+                  checked={preferences.strictNoRepoReads}
+                  onChange={(event) =>
+                    void runAction("prefs", async () => {
+                      await onSavePreferences({
+                        strictNoRepoReads: event.target.checked,
+                      });
+                      return "Strict mode preference saved.";
+                    })
+                  }
+                />
+                <span>Strict mode (no repo reads)</span>
+              </label>
             </div>
+          </div>
+
+          <div className="ib-xs ib-muted" style={{ marginTop: 4 }}>
+            Note: Background translator runs rely on prompt instructions rather
+            than host-enforced tool sandboxing. Enable{" "}
+            <strong>Strict mode</strong> to instruct the translator not to open
+            any repo files directly and work purely from the redacted Elephant
+            Engine brief.
           </div>
         </div>
       </div>

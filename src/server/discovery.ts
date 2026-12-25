@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +14,15 @@ const execFileAsync = promisify(execFile);
 const MAX_DISCOVERED_PROJECTS = 35;
 const MAX_ENTRIES_PER_DIR = 80;
 const PICKER_TIMEOUT_MS = 60_000;
+const DISCOVERY_CACHE_TTL_MS = 30_000;
+
+interface DiscoveryCacheEntry {
+  key: string;
+  expiresAt: number;
+  projects: DiscoveredProject[];
+}
+
+let discoveryCache: DiscoveryCacheEntry | null = null;
 
 const PROJECT_MARKERS: ReadonlyArray<{ file: string; label: string }> = [
   { file: ".git", label: "Git" },
@@ -159,7 +169,43 @@ export function detectEnvWorkspaceRoots(
   return roots;
 }
 
-function defaultSearchBases(recentRoots: string[]): string[] {
+async function detectProjectMarkersAsync(dirPath: string): Promise<{
+  isGitRepo: boolean;
+  markers: string[];
+}> {
+  let names: Set<string>;
+  try {
+    names = new Set(await fsp.readdir(dirPath));
+  } catch {
+    return { isGitRepo: false, markers: [] };
+  }
+
+  const markers: string[] = [];
+  let isGitRepo = false;
+  for (const item of PROJECT_MARKERS) {
+    if (names.has(item.file)) {
+      if (item.file === ".git") {
+        isGitRepo = true;
+      } else if (!markers.includes(item.label)) {
+        markers.push(item.label);
+      }
+    }
+  }
+
+  for (const name of names) {
+    if (
+      (name.endsWith(".xcodeproj") || name.endsWith(".xcworkspace")) &&
+      !markers.includes("Xcode")
+    ) {
+      markers.push("Xcode");
+      break;
+    }
+  }
+
+  return { isGitRepo, markers };
+}
+
+async function defaultSearchBases(recentRoots: string[]): Promise<string[]> {
   const home = os.homedir();
   const bases = new Set<string>();
 
@@ -172,6 +218,7 @@ function defaultSearchBases(recentRoots: string[]): string[] {
     }
   }
 
+  // Deliberately omit ~/Documents to avoid triggering macOS TCC privacy prompts.
   const standardDirs = [
     "Projects",
     "Developer",
@@ -180,19 +227,23 @@ function defaultSearchBases(recentRoots: string[]): string[] {
     "Workspace",
     "Repos",
     "src",
-    "Documents",
   ];
   for (const name of standardDirs) {
     const candidate = path.join(home, name);
-    if (fs.existsSync(candidate)) {
-      bases.add(candidate);
+    try {
+      const st = await fsp.stat(candidate);
+      if (st.isDirectory()) {
+        bases.add(candidate);
+      }
+    } catch {
+      // Ignore missing standard dirs.
     }
   }
 
   // On macOS, check mounted external volumes (skip Macintosh HD / system mounts).
-  if (process.platform === "darwin" && fs.existsSync("/Volumes")) {
+  if (process.platform === "darwin") {
     try {
-      const volumes = fs.readdirSync("/Volumes", { withFileTypes: true });
+      const volumes = await fsp.readdir("/Volumes", { withFileTypes: true });
       for (const vol of volumes) {
         if (vol.name.startsWith(".") || vol.isSymbolicLink()) continue;
         if (!vol.isDirectory()) continue;
@@ -208,38 +259,56 @@ function defaultSearchBases(recentRoots: string[]): string[] {
   return Array.from(bases);
 }
 
-export function discoverLocalProjects(opts: {
+export function clearDiscoveryCache(): void {
+  discoveryCache = null;
+}
+
+export async function discoverLocalProjects(opts: {
   workspaceRoots?: string[];
   recentRoots?: string[];
   extraSearchBases?: string[];
   maxResults?: number;
-}): DiscoveredProject[] {
+  forceRefresh?: boolean;
+}): Promise<DiscoveredProject[]> {
   const maxResults = opts.maxResults ?? MAX_DISCOVERED_PROJECTS;
-  const workspaceSet = new Set(
-    (opts.workspaceRoots ?? [])
-      .map((r) => tryValidateProjectRoot(r))
-      .filter((r): r is string => r !== null),
-  );
-  const recentSet = new Set(
-    (opts.recentRoots ?? [])
-      .map((r) => tryValidateProjectRoot(r))
-      .filter((r): r is string => r !== null),
-  );
+  const workspaceList = (opts.workspaceRoots ?? [])
+    .map((r) => tryValidateProjectRoot(r))
+    .filter((r): r is string => r !== null);
+  const recentList = (opts.recentRoots ?? [])
+    .map((r) => tryValidateProjectRoot(r))
+    .filter((r): r is string => r !== null);
 
+  const cacheKey = JSON.stringify({
+    w: workspaceList,
+    r: recentList,
+    e: opts.extraSearchBases ?? null,
+    m: maxResults,
+  });
+  if (
+    !opts.forceRefresh &&
+    discoveryCache &&
+    discoveryCache.key === cacheKey &&
+    Date.now() < discoveryCache.expiresAt
+  ) {
+    return discoveryCache.projects.map((p) => ({ ...p, markers: [...p.markers] }));
+  }
+
+  const workspaceSet = new Set(workspaceList);
+  const recentSet = new Set(recentList);
   const discovered = new Map<string, DiscoveredProject>();
 
-  const recordProject = (
+  const recordProject = async (
     dirPath: string,
     source: DiscoveredProject["source"],
-  ): boolean => {
+  ): Promise<boolean> => {
     const canonical = tryValidateProjectRoot(dirPath);
     if (!canonical) return false;
     if (discovered.has(canonical)) return true;
 
-    const { isGitRepo, markers } = detectProjectMarkers(canonical);
+    const { isGitRepo, markers } = await detectProjectMarkersAsync(canonical);
     let modifiedAt = new Date(0).toISOString();
     try {
-      const stat = fs.statSync(canonical);
+      const stat = await fsp.stat(canonical);
       modifiedAt = stat.mtime.toISOString();
     } catch {
       // Keep epoch fallback.
@@ -257,19 +326,19 @@ export function discoverLocalProjects(opts: {
   };
 
   for (const root of workspaceSet) {
-    recordProject(root, "workspace");
+    await recordProject(root, "workspace");
   }
 
   const searchBases =
     opts.extraSearchBases !== undefined
       ? opts.extraSearchBases
-      : defaultSearchBases([...workspaceSet, ...recentSet]);
+      : await defaultSearchBases([...workspaceSet, ...recentSet]);
 
-  const scanDir = (dir: string, depth: number): void => {
+  const scanDir = async (dir: string, depth: number): Promise<void> => {
     if (discovered.size >= maxResults || depth > 2) return;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch {
       return;
     }
@@ -297,27 +366,27 @@ export function discoverLocalProjects(opts: {
 
       if (discovered.has(canonical)) continue;
 
-      const { isGitRepo, markers } = detectProjectMarkers(canonical);
+      const { isGitRepo, markers } = await detectProjectMarkersAsync(canonical);
       if (isGitRepo || markers.length > 0) {
         const source = workspaceSet.has(canonical)
           ? "workspace"
           : recentSet.has(canonical)
             ? "recent"
             : "discovered";
-        recordProject(canonical, source);
+        await recordProject(canonical, source);
         // Do not descend inside a discovered project repo.
         continue;
       }
 
       if (depth < 2) {
-        scanDir(canonical, depth + 1);
+        await scanDir(canonical, depth + 1);
       }
     }
   };
 
   for (const base of searchBases) {
     if (discovered.size >= maxResults) break;
-    scanDir(base, 1);
+    await scanDir(base, 1);
   }
 
   const sourceRank: Record<DiscoveredProject["source"], number> = {
@@ -326,7 +395,7 @@ export function discoverLocalProjects(opts: {
     discovered: 2,
   };
 
-  return Array.from(discovered.values())
+  const sorted = Array.from(discovered.values())
     .sort((a, b) => {
       const rankDiff = sourceRank[a.source] - sourceRank[b.source];
       if (rankDiff !== 0) return rankDiff;
@@ -335,6 +404,14 @@ export function discoverLocalProjects(opts: {
       return a.name.localeCompare(b.name);
     })
     .slice(0, maxResults);
+
+  discoveryCache = {
+    key: cacheKey,
+    expiresAt: Date.now() + DISCOVERY_CACHE_TTL_MS,
+    projects: sorted,
+  };
+
+  return sorted.map((p) => ({ ...p, markers: [...p.markers] }));
 }
 
 export function canUseNativeFolderPicker(): boolean {

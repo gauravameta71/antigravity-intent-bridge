@@ -54,7 +54,7 @@ test("detectEnvWorkspaceRoots prefers valid workspace env vars and project-marke
   assert.deepEqual(fromEmptyCwd, []);
 });
 
-test("discoverLocalProjects finds git/manifest repos, ranks workspace first, and skips hidden dirs and symlinks", (t) => {
+test("discoverLocalProjects finds git/manifest repos asynchronously, ranks workspace first, caches, and skips hidden dirs and symlinks", async (t) => {
   const tmpDir = makeTempDir(t, "ib-disc-local-");
   const workspaceRepo = path.join(tmpDir, "active-repo");
   const nestedParent = path.join(tmpDir, "work");
@@ -71,10 +71,11 @@ test("discoverLocalProjects finds git/manifest repos, ranks workspace first, and
   fs.mkdirSync(plainDir, { recursive: true });
   fs.symlinkSync(rustRepo, symlinkRepo);
 
-  const results = discoverLocalProjects({
+  const results = await discoverLocalProjects({
     workspaceRoots: [workspaceRepo],
     recentRoots: [],
     extraSearchBases: [tmpDir],
+    forceRefresh: true,
   });
 
   const roots = results.map((p) => p.canonicalRoot);

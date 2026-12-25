@@ -82,6 +82,7 @@ export interface TranslateTabProps {
   onRetryDraft: (draft: UiDraftRecord) => Promise<void>;
   onDismissDraft: () => void;
   onCopyTranslatorPrompt: (draftId: string) => Promise<void>;
+  onCopyContextPack: (rawTextOverride?: string) => Promise<void>;
   onSendFallback: (draft: UiDraftRecord) => Promise<void>;
   onSeniorPromptEdit: (draftId: string, text: string) => void;
   onFlushSeniorPrompt: () => Promise<string | null>;
@@ -154,6 +155,7 @@ export function TranslateTab({
   onRetryDraft,
   onDismissDraft,
   onCopyTranslatorPrompt,
+  onCopyContextPack,
   onSendFallback,
   onSeniorPromptEdit,
   onFlushSeniorPrompt,
@@ -651,6 +653,16 @@ export function TranslateTab({
                   <button
                     type="button"
                     className="ib-btn ib-btn--xs"
+                    disabled={!canCallTools}
+                    title="Copy a zero-quota redacted Context Pack to paste anywhere"
+                    onClick={() => void onCopyContextPack(draft.rawText)}
+                  >
+                    <IconCopy size={11} />
+                    Copy Context Pack
+                  </button>
+                  <button
+                    type="button"
+                    className="ib-btn ib-btn--xs"
                     disabled={!translatorPromptAvailable}
                     title={
                       translatorPromptAvailable
@@ -717,6 +729,17 @@ export function TranslateTab({
               {draft.error ?? draft.rawText}
             </div>
             <div className="ib-row" style={{ justifyContent: "flex-end" }}>
+              {canCallTools && (
+                <button
+                  type="button"
+                  className="ib-btn ib-btn--xs"
+                  title="Copy a zero-quota redacted Context Pack to paste anywhere"
+                  onClick={() => void onCopyContextPack(draft.rawText)}
+                >
+                  <IconCopy size={11} />
+                  Copy Context Pack
+                </button>
+              )}
               {canSendMessage && canCallTools && (
                 <button
                   type="button"
@@ -1093,24 +1116,38 @@ export function TranslateTab({
               </select>
             </div>
 
-            {canSendMessage && canCallTools ? (
-              <button
-                type="button"
-                className="ib-btn ib-btn--primary ib-btn--xs"
-                disabled={
-                  !activeProject || !composerText.trim() || isDispatching
-                }
-                onClick={() => void onTranslate()}
-                title="Translate (Enter)"
-              >
-                <IconArrowUp size={12} />
-                {isDispatching ? "Sending…" : "Translate"}
-              </button>
-            ) : (
-              <span className="ib-xs ib-subtle">
-                Open in chat pane to translate
-              </span>
-            )}
+            <div className="ib-row" style={{ gap: 6 }}>
+              {canCallTools && (
+                <button
+                  type="button"
+                  className="ib-btn ib-btn--xs"
+                  disabled={!activeProject || !composerText.trim()}
+                  onClick={() => void onCopyContextPack()}
+                  title="Copy zero-quota Context Pack (works even when model quota is exhausted)"
+                >
+                  <IconCopy size={11} />
+                  Context Pack
+                </button>
+              )}
+              {canSendMessage && canCallTools ? (
+                <button
+                  type="button"
+                  className="ib-btn ib-btn--primary ib-btn--xs"
+                  disabled={
+                    !activeProject || !composerText.trim() || isDispatching
+                  }
+                  onClick={() => void onTranslate()}
+                  title="Translate (Enter)"
+                >
+                  <IconArrowUp size={12} />
+                  {isDispatching ? "Sending…" : "Translate"}
+                </button>
+              ) : (
+                <span className="ib-xs ib-subtle">
+                  Open in chat pane to translate
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </div>

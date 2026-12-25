@@ -6,6 +6,7 @@ import type {
   TranslationDepth,
   TranslatorPromptInput,
 } from "../shared/types.js";
+import { redactText } from "./redaction.js";
 
 const MCP_SERVER_NAME = "intent-bridge_bridge";
 const SAVE_TRANSLATION_TOOL = "save_translation_result";
@@ -61,37 +62,45 @@ function formatDeltaSummary(delta: ProjectDelta): string {
   return parts.join("\n");
 }
 
-function formatElephantBrief(brief: ElephantBrief): string {
+function formatElephantBrief(
+  brief: ElephantBrief,
+  depth: TranslationDepth = "match_scope",
+): string {
+  const isQuickFix = depth === "quick_fix";
   const lines: string[] = [
     `Project: ${brief.projectName}`,
     `Canonical root: ${brief.canonicalRoot}`,
     `Stack: ${brief.stack.join(", ") || "unknown"}`,
-    `Folders: ${brief.folderMap.slice(0, 20).join(", ") || "none"}`,
+    `Folders: ${brief.folderMap.slice(0, isQuickFix ? 10 : 20).join(", ") || "none"}`,
   ];
 
   if (brief.productContext?.trim()) {
-    lines.push(`Product context:\n${fence(brief.productContext.trim())}`);
-  }
-  if (brief.readmeExcerpt?.trim()) {
-    lines.push(`README excerpt:\n${fence(brief.readmeExcerpt.trim())}`);
-  }
-  if (brief.egmExcerpt?.trim()) {
-    lines.push(`EGM excerpt:\n${fence(brief.egmExcerpt.trim())}`);
-  }
-  if (brief.egmDocs.length > 0) {
-    lines.push(`EGM docs: ${brief.egmDocs.slice(0, 15).join(", ")}`);
-  }
-  if (brief.egmSitemapExcerpt?.trim()) {
-    lines.push(`EGM sitemap:\n${fence(brief.egmSitemapExcerpt.trim())}`);
-  }
-  if (brief.ruleFiles.length > 0) {
     lines.push(
-      "Repo rule files:\n" +
-        brief.ruleFiles
-          .slice(0, 8)
-          .map((doc) => `- ${doc.path}:\n${fence(doc.excerpt.trim())}`)
-          .join("\n"),
+      `Product context:\n${fence(redactText(brief.productContext.trim()))}`,
     );
+  }
+  if (!isQuickFix) {
+    if (brief.readmeExcerpt?.trim()) {
+      lines.push(`README excerpt:\n${fence(brief.readmeExcerpt.trim())}`);
+    }
+    if (brief.egmExcerpt?.trim()) {
+      lines.push(`EGM excerpt:\n${fence(brief.egmExcerpt.trim())}`);
+    }
+    if (brief.egmDocs.length > 0) {
+      lines.push(`EGM docs: ${brief.egmDocs.slice(0, 15).join(", ")}`);
+    }
+    if (brief.egmSitemapExcerpt?.trim()) {
+      lines.push(`EGM sitemap:\n${fence(brief.egmSitemapExcerpt.trim())}`);
+    }
+    if (brief.ruleFiles.length > 0) {
+      lines.push(
+        "Repo rule files:\n" +
+          brief.ruleFiles
+            .slice(0, 8)
+            .map((doc) => `- ${doc.path}:\n${fence(doc.excerpt.trim())}`)
+            .join("\n"),
+      );
+    }
   }
 
   return lines.join("\n");
@@ -102,7 +111,7 @@ function formatGlossaryHints(entries: GlossaryEntry[]): string {
   return entries
     .map(
       (entry) =>
-        `- "${entry.rawPhrase}" -> "${entry.engineeringMeaning}" (${entry.kind})`,
+        `- "${redactText(entry.rawPhrase)}" -> "${redactText(entry.engineeringMeaning)}" (${entry.kind})`,
     )
     .join("\n");
 }
@@ -134,7 +143,9 @@ export function buildTranslatorPrompt(input: TranslatorPromptInput): string {
     ].join("\n"),
     [
       "## Safety & Access Boundary",
-      `- Read-only file digging is explicitly authorized under \`${input.projectRoot}\` (read, list, and search files to verify real paths, symbols, APIs, and constraints before writing \`seniorPrompt\`).`,
+      input.strictNoRepoReads
+        ? "- STRICT UNTRUSTED-REPO MODE: Do NOT call any filesystem, search, or shell tools at all. Translate strictly from the pre-redacted Elephant Brief, Project Delta, and Candidate File Paths provided below, then call the callback tool."
+        : `- Read-only file digging is explicitly authorized under \`${input.projectRoot}\` (read, list, and search files to verify real paths, symbols, APIs, and constraints before writing \`seniorPrompt\`).`,
       "- Strictly prohibited: do not edit, create, move, or delete any files.",
       "- Strictly prohibited: do not run mutating shell commands (no writes, installs, git commits/checkouts, builds, or side effects).",
       `- Strictly prohibited: never read secret files (${SECRET_EXCLUSION_LIST}).`,
@@ -153,7 +164,9 @@ export function buildTranslatorPrompt(input: TranslatorPromptInput): string {
     sections.push(`## Workspace Note\n${input.crossWorkspaceNote.trim()}`);
   }
 
-  sections.push(`## Elephant Brief\n${formatElephantBrief(input.brief)}`);
+  sections.push(
+    `## Elephant Brief\n${formatElephantBrief(input.brief, input.depth)}`,
+  );
   sections.push(`## Project Delta\n${formatDeltaSummary(input.delta)}`);
   sections.push(
     `## Candidate File Paths\n${formatList(input.matchedFiles, 20)}`,
@@ -178,7 +191,7 @@ export function buildTranslatorPrompt(input: TranslatorPromptInput): string {
     sections.push(prevParts.join("\n"));
   }
 
-  sections.push(`## Raw User Request\n${fence(input.rawText)}`);
+  sections.push(`## Raw User Request\n${fence(redactText(input.rawText))}`);
 
   if (input.goldfishMode === "auto") {
     sections.push(buildInlineGoldfishChecklist());
@@ -264,7 +277,9 @@ export function buildGoldfishAuditPrompt(
     ].join("\n"),
     [
       "## Safety & Access Boundary",
-      `- Read-only verification is authorized under \`${input.projectRoot}\` to confirm referenced paths, APIs, and constraints.`,
+      input.strictNoRepoReads
+        ? "- STRICT UNTRUSTED-REPO MODE: Do NOT call any filesystem, search, or shell tools. Audit strictly from the Prompt Under Review and Referenced Files below, then call the callback tool."
+        : `- Read-only verification is authorized under \`${input.projectRoot}\` to confirm referenced paths, APIs, and constraints.`,
       "- Strictly prohibited: do not edit, create, move, or delete any files.",
       "- Strictly prohibited: do not run mutating shell commands.",
       `- Strictly prohibited: never read secret files (${SECRET_EXCLUSION_LIST}).`,
@@ -298,6 +313,25 @@ export function buildActiveChatFallbackPrompt(
     `## Repository Context\nProject: ${brief.projectName}\nRoot: ${brief.canonicalRoot}\nStack: ${brief.stack.join(", ") || "unknown"}`,
     `## Candidate Files\n${formatList(matchedFiles, 15)}`,
     `## Recent Delta\n${formatDeltaSummary(delta)}`,
-    `## Raw Request\n${fence(rawText)}`,
+    `## Raw Request\n${fence(redactText(rawText))}`,
+  ].join("\n\n");
+}
+
+export function buildContextPackPrompt(input: {
+  rawText: string;
+  depth: TranslationDepth;
+  brief: ElephantBrief;
+  delta: ProjectDelta;
+  matchedFiles: string[];
+  matchedGlossary: GlossaryEntry[];
+}): string {
+  return [
+    `# Intent Bridge Context Pack (${input.brief.projectName})`,
+    `Requested depth: ${input.depth} — ${DEPTH_GUIDANCE[input.depth]}`,
+    `## Project Brief\n${formatElephantBrief(input.brief, input.depth)}`,
+    `## Project Delta\n${formatDeltaSummary(input.delta)}`,
+    `## Candidate Files\n${formatList(input.matchedFiles, 20)}`,
+    `## Glossary Hints\n${formatGlossaryHints(input.matchedGlossary)}`,
+    `## Request\n${fence(redactText(input.rawText))}`,
   ].join("\n\n");
 }

@@ -32,6 +32,7 @@ const APP_ONLY_TOOLS = [
   "upsert_glossary_entry",
   "delete_glossary_entry",
   "save_preferences",
+  "export_context_pack",
 ] as const;
 
 const EXPECTED_TOOLS = [
@@ -154,13 +155,13 @@ function assertNoTokenLeak(value: unknown, label: string): void {
   );
 }
 
-test("registers exact 19 tools with expected _meta.ui visibility and removes spike tools", async (t) => {
+test("registers exact 20 tools with expected _meta.ui visibility and removes spike tools", async (t) => {
   const { client } = await createConnectedFixture(t);
   const { tools } = await client.listTools();
 
   const names = tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, EXPECTED_TOOLS);
-  assert.equal(tools.length, 19);
+  assert.equal(tools.length, 20);
   assert.equal(names.includes("spike_prepare"), false);
   assert.equal(names.includes("spike_status"), false);
   assert.equal(names.includes("spike_record"), false);
@@ -628,6 +629,7 @@ test("glossary, preferences, refresh, update_draft_text, and cancel_translation 
       name: "save_preferences",
       arguments: {
         autoArchiveTranslator: false,
+        strictNoRepoReads: true,
         defaultDepth: "senior_spec",
         timeoutSeconds: 120,
       },
@@ -636,10 +638,24 @@ test("glossary, preferences, refresh, update_draft_text, and cancel_translation 
   assert.deepEqual(savedPrefs.preferences, {
     autoArchiveTranslator: false,
     autoFollowWorkspace: true,
+    strictNoRepoReads: true,
     defaultDepth: "senior_spec",
     defaultGoldfishMode: "auto",
     timeoutSeconds: 120,
   });
+
+  // Zero-quota export_context_pack redacts secrets and returns matched files.
+  const contextPackRes = parseJsonResult(
+    await client.callTool({
+      name: "export_context_pack",
+      arguments: {
+        projectId,
+        rawText: "fix auth login using postgres://u:topsecret99@db.local/app",
+      },
+    }),
+  );
+  assert.match(contextPackRes.contextPack as string, /src\/auth\.ts/);
+  assert.doesNotMatch(contextPackRes.contextPack as string, /topsecret99/);
 
   const badPrefs = await client.callTool({
     name: "save_preferences",

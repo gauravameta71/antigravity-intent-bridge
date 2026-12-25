@@ -460,3 +460,73 @@ test("transport builds background dispatch meta and parses conversation IDs safe
   assert.equal(parseConversationId({}), null);
   assert.equal(parseConversationId({ conversationId: "   " }), null);
 });
+
+test("callback tokens expire after TTL and stale in-flight drafts auto-timeout on status check", async (t) => {
+  const { projectId, drafts, store } = await createFixture(t);
+  const prepared = await drafts.prepareTranslation({
+    projectId,
+    rawText: "fix auth login",
+    goldfishMode: "off",
+  });
+
+  // Backdate the draft by 20 minutes to simulate an abandoned run past TTL.
+  const staleIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  store.saveDraft({
+    ...prepared.draft,
+    createdAt: staleIso,
+    updatedAt: staleIso,
+  });
+
+  await assert.rejects(
+    () =>
+      drafts.saveTranslationResult({
+        draftId: prepared.draft.draftId,
+        callbackToken: prepared.draft.callbackToken,
+        understoodSummary: "Late callback",
+        correctedInput: "fix auth login",
+        scopeLabel: "Quick Fix",
+        seniorPrompt: "Fix auth login.",
+      }),
+    /expired/i,
+  );
+
+  const status = drafts.getStatus(prepared.draft.draftId);
+  assert.equal(status?.status, "failed");
+  assert.match(status?.error ?? "", /timed out/i);
+});
+
+test("prepareTranslation redacts secrets in rawText, respects strictNoRepoReads, and matches files beyond 200", async (t) => {
+  const { projectId, projectDir, drafts, store } = await createFixture(t);
+  // Create 230 extra files so the target file falls beyond the 200-file folderMap cap.
+  const bulkDir = path.join(projectDir, "src", "modules");
+  fs.mkdirSync(bulkDir, { recursive: true });
+  for (let i = 0; i < 230; i += 1) {
+    fs.writeFileSync(
+      path.join(bulkDir, `mod_${String(i).padStart(3, "0")}.ts`),
+      `export const n = ${i};\n`,
+      "utf8",
+    );
+  }
+  fs.writeFileSync(
+    path.join(bulkDir, "zzzz_checkout_billing.ts"),
+    "export function charge() { return true; }\n",
+    "utf8",
+  );
+
+  store.savePreferences({ strictNoRepoReads: true });
+  const prepared = await drafts.prepareTranslation({
+    projectId,
+    rawText:
+      "fix zzzz_checkout_billing with postgres://u:mySuperSecret99@db.local/app",
+    depth: "quick_fix",
+    goldfishMode: "off",
+  });
+
+  assert.doesNotMatch(prepared.draft.rawText, /mySuperSecret99/);
+  assert.doesNotMatch(prepared.translatorPrompt, /mySuperSecret99/);
+  assert.match(prepared.translatorPrompt, /STRICT UNTRUSTED-REPO MODE/i);
+  assert.ok(
+    prepared.draft.matchedFiles.includes("src/modules/zzzz_checkout_billing.ts"),
+    `Expected zzzz_checkout_billing.ts in matchedFiles: ${JSON.stringify(prepared.draft.matchedFiles)}`,
+  );
+});

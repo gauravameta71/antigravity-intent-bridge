@@ -120,6 +120,11 @@ test("redactText masks credentials and PEM private keys while preserving normal 
     "const openai = 'sk-proj-1234567890abcdefghij';",
     "const github = 'ghp_1234567890abcdefghij123456';",
     "const auth = 'Bearer eyJhbGciOiJIUzI1NiJ9.abc.def';",
+    "const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';",
+    "const db = 'postgres://admin:superSecretPass99@db.example.com:5432/prod';",
+    "const stripe = 'whsec_test_1234567890abcdef1234567890';",
+    "const npmTok = 'npm_abcdefghijklmnopqrstuvwxyz123456';",
+    "JWT_SECRET=my_super_secret_signing_key_2026",
     pem,
   ].join("\n");
 
@@ -129,6 +134,11 @@ test("redactText masks credentials and PEM private keys while preserving normal 
   assert.doesNotMatch(redacted, /sk-proj-1234567890abcdefghij/);
   assert.doesNotMatch(redacted, /ghp_1234567890abcdefghij123456/);
   assert.doesNotMatch(redacted, /eyJhbGciOiJIUzI1NiJ9\.abc\.def/);
+  assert.doesNotMatch(redacted, /dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U/);
+  assert.doesNotMatch(redacted, /superSecretPass99/);
+  assert.doesNotMatch(redacted, /whsec_test_1234567890abcdef1234567890/);
+  assert.doesNotMatch(redacted, /npm_abcdefghijklmnopqrstuvwxyz123456/);
+  assert.doesNotMatch(redacted, /my_super_secret_signing_key_2026/);
   assert.doesNotMatch(redacted, /MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD1/);
   assert.doesNotMatch(redacted, /abcdef1234567890/);
 

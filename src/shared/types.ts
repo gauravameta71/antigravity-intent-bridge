@@ -211,6 +211,7 @@ export interface UpsertGlossaryInput {
 export interface Preferences {
   autoArchiveTranslator: boolean;
   autoFollowWorkspace: boolean;
+  strictNoRepoReads: boolean;
   defaultDepth: TranslationDepth;
   defaultGoldfishMode: GoldfishMode;
   timeoutSeconds: number;
@@ -219,6 +220,7 @@ export interface Preferences {
 export const DEFAULT_PREFERENCES: Preferences = {
   autoArchiveTranslator: true,
   autoFollowWorkspace: true,
+  strictNoRepoReads: false,
   defaultDepth: "match_scope",
   defaultGoldfishMode: "auto",
   timeoutSeconds: 90,
@@ -326,6 +328,7 @@ export interface TranslatorPromptInput {
     seniorPrompt?: string;
   };
   crossWorkspaceNote?: string;
+  strictNoRepoReads?: boolean;
 }
 
 export interface GoldfishAuditPromptInput {
@@ -334,6 +337,7 @@ export interface GoldfishAuditPromptInput {
   callbackToken: string;
   seniorPrompt: string;
   referencedFiles: ReferencedFile[];
+  strictNoRepoReads?: boolean;
 }
 
 export interface TranslatorTransport {

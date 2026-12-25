@@ -17,6 +17,7 @@ import {
 } from "../shared/types.js";
 
 const MAX_DRAFTS_PER_PROJECT = 50;
+const MAX_TOTAL_DRAFTS = 200;
 const VALID_DEPTHS: readonly TranslationDepth[] = [
   "match_scope",
   "quick_fix",
@@ -153,6 +154,10 @@ function normalizePreferences(raw: unknown): Preferences {
       typeof raw.autoFollowWorkspace === "boolean"
         ? raw.autoFollowWorkspace
         : DEFAULT_PREFERENCES.autoFollowWorkspace,
+    strictNoRepoReads:
+      typeof raw.strictNoRepoReads === "boolean"
+        ? raw.strictNoRepoReads
+        : DEFAULT_PREFERENCES.strictNoRepoReads,
     defaultDepth,
     defaultGoldfishMode,
     timeoutSeconds,
@@ -346,6 +351,14 @@ function cloneGlossaryEntry(entry: GlossaryEntry): GlossaryEntry {
   return { ...entry };
 }
 
+function getFileMtimeMs(filePath: string): number {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 export class Store {
   private readonly dataDir: string;
   private readonly statePath: string;
@@ -354,6 +367,8 @@ export class Store {
   private readonly draftsDir: string;
   private state: AppState;
   private glossary: GlossaryEntry[];
+  private stateMtimeMs = 0;
+  private glossaryMtimeMs = 0;
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -365,7 +380,9 @@ export class Store {
     fs.mkdirSync(this.dataDir, { recursive: true });
 
     this.state = readJsonSafe(this.statePath, parseAppState) ?? defaultState();
+    this.stateMtimeMs = getFileMtimeMs(this.statePath);
     this.glossary = readJsonSafe(this.glossaryPath, parseGlossary) ?? [];
+    this.glossaryMtimeMs = getFileMtimeMs(this.glossaryPath);
 
     if (!this.state.glossarySeeded) {
       if (this.glossary.length === 0) {
@@ -377,13 +394,37 @@ export class Store {
           updatedAt: now,
         }));
         writeJsonAtomic(this.glossaryPath, this.glossary);
+        this.glossaryMtimeMs = getFileMtimeMs(this.glossaryPath);
       }
       this.state.glossarySeeded = true;
       this.saveState();
     }
   }
 
+  private syncStateFromDisk(): void {
+    const currentMtime = getFileMtimeMs(this.statePath);
+    if (currentMtime > 0 && currentMtime !== this.stateMtimeMs) {
+      const reloaded = readJsonSafe(this.statePath, parseAppState);
+      if (reloaded) {
+        this.state = reloaded;
+        this.stateMtimeMs = currentMtime;
+      }
+    }
+  }
+
+  private syncGlossaryFromDisk(): void {
+    const currentMtime = getFileMtimeMs(this.glossaryPath);
+    if (currentMtime > 0 && currentMtime !== this.glossaryMtimeMs) {
+      const reloaded = readJsonSafe(this.glossaryPath, parseGlossary);
+      if (reloaded) {
+        this.glossary = reloaded;
+        this.glossaryMtimeMs = currentMtime;
+      }
+    }
+  }
+
   getState(): AppState {
+    this.syncStateFromDisk();
     return {
       ...this.state,
       preferences: { ...this.state.preferences },
@@ -391,15 +432,18 @@ export class Store {
   }
 
   setLastProjectId(projectId: string | null): void {
+    this.syncStateFromDisk();
     this.state.lastProjectId = projectId;
     this.saveState();
   }
 
   getPreferences(): Preferences {
+    this.syncStateFromDisk();
     return { ...this.state.preferences };
   }
 
   savePreferences(patch: Partial<Preferences>): Preferences {
+    this.syncStateFromDisk();
     this.state.preferences = normalizePreferences({
       ...this.state.preferences,
       ...patch,
@@ -441,6 +485,7 @@ export class Store {
   }
 
   listGlossary(projectId?: string): GlossaryEntry[] {
+    this.syncGlossaryFromDisk();
     const items =
       projectId === undefined
         ? this.glossary
@@ -453,6 +498,7 @@ export class Store {
   }
 
   upsertGlossaryEntry(entry: UpsertGlossaryInput): GlossaryEntry {
+    this.syncGlossaryFromDisk();
     const rawPhrase = entry.rawPhrase.trim();
     const engineeringMeaning = entry.engineeringMeaning.trim();
     const projectId =
@@ -501,16 +547,19 @@ export class Store {
     }
 
     writeJsonAtomic(this.glossaryPath, this.glossary);
+    this.glossaryMtimeMs = getFileMtimeMs(this.glossaryPath);
     return cloneGlossaryEntry(saved);
   }
 
   deleteGlossaryEntry(id: string): boolean {
+    this.syncGlossaryFromDisk();
     const index = this.glossary.findIndex((entry) => entry.id === id);
     if (index < 0) {
       return false;
     }
     this.glossary.splice(index, 1);
     writeJsonAtomic(this.glossaryPath, this.glossary);
+    this.glossaryMtimeMs = getFileMtimeMs(this.glossaryPath);
     return true;
   }
 
@@ -546,15 +595,17 @@ export class Store {
 
   private saveState(): void {
     writeJsonAtomic(this.statePath, this.state);
+    this.stateMtimeMs = getFileMtimeMs(this.statePath);
   }
 
-  private readDraftEntriesForProject(
-    projectId: string,
-  ): Array<{ draft: DraftRecord; filePath: string }> {
+  private readAllDraftEntries(): Array<{
+    draft: DraftRecord;
+    filePath: string;
+  }> {
     const items: Array<{ draft: DraftRecord; filePath: string }> = [];
     for (const filePath of listJsonFiles(this.draftsDir)) {
       const draft = readJsonSafe(filePath, parseDraftRecord);
-      if (draft && draft.projectId === projectId) {
+      if (draft) {
         items.push({ draft, filePath });
       }
     }
@@ -573,10 +624,29 @@ export class Store {
     });
   }
 
+  private readDraftEntriesForProject(
+    projectId: string,
+  ): Array<{ draft: DraftRecord; filePath: string }> {
+    return this.readAllDraftEntries().filter(
+      (item) => item.draft.projectId === projectId,
+    );
+  }
+
   private trimDraftsForProject(projectId: string): void {
-    const entries = this.readDraftEntriesForProject(projectId);
-    for (let i = MAX_DRAFTS_PER_PROJECT; i < entries.length; i++) {
-      fs.rmSync(entries[i].filePath, { force: true });
+    const all = this.readAllDraftEntries();
+    const removed = new Set<string>();
+
+    const projectEntries = all.filter(
+      (item) => item.draft.projectId === projectId,
+    );
+    for (let i = MAX_DRAFTS_PER_PROJECT; i < projectEntries.length; i++) {
+      fs.rmSync(projectEntries[i].filePath, { force: true });
+      removed.add(projectEntries[i].filePath);
+    }
+
+    const remaining = all.filter((item) => !removed.has(item.filePath));
+    for (let i = MAX_TOTAL_DRAFTS; i < remaining.length; i++) {
+      fs.rmSync(remaining[i].filePath, { force: true });
     }
   }
 }

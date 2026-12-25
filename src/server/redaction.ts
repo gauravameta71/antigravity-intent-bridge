@@ -123,6 +123,28 @@ const REDACTION_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
     pattern: /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{10,}/gi,
     replacement: "$1[REDACTED]",
   },
+  {
+    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    replacement: "[REDACTED JWT]",
+  },
+  {
+    pattern:
+      /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|ftp|sftp|https?):\/\/[^:\s/@]+:)([^@\s/]+)(@)/gi,
+    replacement: "$1[REDACTED]$3",
+  },
+  {
+    pattern: /\b(?:whsec|rk_live|rk_test|pk_live|pk_test|sk_live|sk_test)_[A-Za-z0-9_]{12,}\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    pattern: /\bnpm_[A-Za-z0-9]{20,}\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    pattern:
+      /\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH_TOKEN|ACCESS_TOKEN|PRIVATE_KEY|CLIENT_SECRET)[A-Z0-9_]*\s*[=:]\s*["']?)([^\s"'`;,]{8,})(["']?)/gi,
+    replacement: "$1[REDACTED]$3",
+  },
 ];
 
 function normalizeSlashes(input: string): string {
