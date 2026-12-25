@@ -11,7 +11,7 @@ import {
   computeDelta,
   scanElephantBrief,
 } from "../src/server/elephant.js";
-import { readGitSnapshot } from "../src/server/git.js";
+import { filterDiffHunks, readGitSnapshot } from "../src/server/git.js";
 import { Store, computeProjectId } from "../src/server/storage.js";
 import type { PromptSnapshot } from "../src/shared/types.js";
 
@@ -357,4 +357,87 @@ test("WatcherManager caps changeFeed at 30, enforces LRU maxWatchers=5, records 
 
   manager.dispose();
   assert.equal(manager.activeWatcherCount, 0);
+});
+
+test("scanElephantBrief rejects intra-repo symlinks targeting secret files or directories", (t) => {
+  const tmpRoot = makeTempDir("intent-bridge-symlink-");
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const repoDir = path.join(tmpRoot, "symlink repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  const sentinel = "SUPER_SECRET_SYMLINK_LEAK_TOKEN_98765";
+  writeFile(path.join(repoDir, ".env"), `API_KEY=${sentinel}\n`);
+  writeFile(path.join(repoDir, "secrets/notes.md"), `${sentinel}\n`);
+  writeFile(path.join(repoDir, "config/client.key"), `${sentinel}\n`);
+  fs.mkdirSync(path.join(repoDir, ".intent-bridge"), { recursive: true });
+
+  fs.symlinkSync(path.join(repoDir, ".env"), path.join(repoDir, "EGM.md"));
+  fs.symlinkSync(
+    path.join(repoDir, "secrets/notes.md"),
+    path.join(repoDir, "AGENTS.md"),
+  );
+  fs.symlinkSync(
+    path.join(repoDir, "config/client.key"),
+    path.join(repoDir, ".intent-bridge/context.md"),
+  );
+  fs.symlinkSync(path.join(repoDir, ".env"), path.join(repoDir, "package.json"));
+  fs.symlinkSync(path.join(repoDir, "secrets"), path.join(repoDir, "docs"));
+
+  const brief = scanElephantBrief(repoDir);
+  assert.equal(brief.egmExcerpt, null);
+  assert.equal(brief.productContext, null);
+  assert.deepEqual(brief.ruleFiles, []);
+  assert.deepEqual(brief.egmDocs, []);
+  assert.deepEqual(brief.stack, []);
+  assert.ok(!JSON.stringify(brief).includes(sentinel));
+});
+
+test("WatcherManager idle teardown fires even when driftPollMs is shorter than idleMs", async (t) => {
+  const tmpRoot = makeTempDir("intent-bridge-idle-");
+  const store = new Store(path.join(tmpRoot, "store"));
+  const manager = new WatcherManager(store, {
+    maxWatchers: 5,
+    debounceMs: 50,
+    driftPollMs: 25,
+    idleMs: 90,
+  });
+
+  t.after(() => {
+    manager.dispose();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const repoDir = path.join(tmpRoot, "idle repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  writeFile(path.join(repoDir, "package.json"), JSON.stringify({ name: "idle" }));
+  const realRoot = fs.realpathSync(repoDir);
+
+  await manager.ensureWatching(computeProjectId(realRoot), realRoot);
+  assert.equal(manager.activeWatcherCount, 1);
+
+  await waitMs(190);
+  assert.equal(manager.activeWatcherCount, 0);
+});
+
+test("filterDiffHunks drops hunks with unquoted left path containing spaces and quoted secret right path", () => {
+  const rawDiff = [
+    'diff --git a/dir with space/ok.ts "b/dir/secret\\"file.key"',
+    "similarity index 100%",
+    "@@ -1 +1 @@",
+    "-old",
+    "+TOP_SECRET_VALUE",
+    "diff --git a/dir with space/keep.ts b/dir with space/keep.ts",
+    "index 1111111..2222222 100644",
+    "--- a/dir with space/keep.ts",
+    "+++ b/dir with space/keep.ts",
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+    "",
+  ].join("\n");
+
+  const filtered = filterDiffHunks(rawDiff);
+  assert.ok(!filtered.includes("TOP_SECRET_VALUE"));
+  assert.ok(!filtered.includes('secret\\"file.key'));
+  assert.ok(filtered.includes("dir with space/keep.ts"));
 });

@@ -31,7 +31,7 @@ const DOC_TRUNCATION_MARKER = "\n... [truncated at 4 KB]";
 
 const DEFAULT_MAX_WATCHERS = 5;
 const DEFAULT_IDLE_MS = 30 * 60 * 1000;
-const DEFAULT_DEBOUNCE_MS = 250;
+const DEFAULT_DEBOUNCE_MS = 1500;
 const DEFAULT_DRIFT_POLL_MS = 15_000;
 
 const EXCLUDED_WALK_DIRS = new Set([
@@ -107,15 +107,51 @@ function readBoundedUtf8(filePath: string, maxBytes: number): string | null {
   }
 }
 
-function readDocExcerpt(canonicalRoot: string, relPosix: string): string | null {
-  if (isSecretPath(relPosix) || isAppleDouble(path.posix.basename(relPosix))) {
+function hasSymlinkSegment(canonicalRoot: string, relPosix: string): boolean {
+  const segments = relPosix.split("/").filter(Boolean);
+  let current = canonicalRoot;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveSafeRegularPath(
+  canonicalRoot: string,
+  relPosix: string,
+): string | null {
+  if (
+    isDisallowedRelPath(relPosix) ||
+    hasSymlinkSegment(canonicalRoot, relPosix)
+  ) {
     return null;
   }
   const check = verifyChildPath(canonicalRoot, relPosix);
   if (!check.safe || !check.exists || !check.resolved) {
     return null;
   }
-  const raw = readBoundedUtf8(check.resolved, MAX_DOC_READ_BYTES);
+  const resolvedRel = path
+    .relative(canonicalRoot, check.resolved)
+    .replace(/\\/g, "/");
+  if (!resolvedRel || isDisallowedRelPath(resolvedRel)) {
+    return null;
+  }
+  return check.resolved;
+}
+
+function readDocExcerpt(canonicalRoot: string, relPosix: string): string | null {
+  const resolved = resolveSafeRegularPath(canonicalRoot, relPosix);
+  if (!resolved) {
+    return null;
+  }
+  const raw = readBoundedUtf8(resolved, MAX_DOC_READ_BYTES);
   if (raw === null) return null;
   const redacted = redactText(raw);
   return truncateUtf8Bytes(redacted, MAX_DOC_BYTES, DOC_TRUNCATION_MARKER);
@@ -150,39 +186,40 @@ function detectStack(canonicalRoot: string): string[] {
   }
 
   if (rootNames.has("package.json")) {
-    const pkgText = readBoundedUtf8(
-      path.join(canonicalRoot, "package.json"),
-      MAX_FOLDER_FILE_BYTES,
-    );
-    let deps: Record<string, unknown> = {};
-    if (pkgText) {
-      try {
-        const parsed = JSON.parse(pkgText) as {
-          dependencies?: Record<string, unknown>;
-          devDependencies?: Record<string, unknown>;
-          peerDependencies?: Record<string, unknown>;
-        };
-        deps = {
-          ...(parsed.dependencies ?? {}),
-          ...(parsed.devDependencies ?? {}),
-          ...(parsed.peerDependencies ?? {}),
-        };
-      } catch {
-        // Ignore malformed package.json during stack detection.
+    const pkgResolved = resolveSafeRegularPath(canonicalRoot, "package.json");
+    if (pkgResolved) {
+      const pkgText = readBoundedUtf8(pkgResolved, MAX_FOLDER_FILE_BYTES);
+      let deps: Record<string, unknown> = {};
+      if (pkgText) {
+        try {
+          const parsed = JSON.parse(pkgText) as {
+            dependencies?: Record<string, unknown>;
+            devDependencies?: Record<string, unknown>;
+            peerDependencies?: Record<string, unknown>;
+          };
+          deps = {
+            ...(parsed.dependencies ?? {}),
+            ...(parsed.devDependencies ?? {}),
+            ...(parsed.peerDependencies ?? {}),
+          };
+        } catch {
+          // Ignore malformed package.json during stack detection.
+        }
       }
+
+      const isTs =
+        rootNames.has("tsconfig.json") ||
+        Object.prototype.hasOwnProperty.call(deps, "typescript");
+      add(isTs ? "Node.js / TypeScript" : "Node.js");
+
+      if (Object.prototype.hasOwnProperty.call(deps, "react")) add("React");
+      if (Object.prototype.hasOwnProperty.call(deps, "next")) add("Next.js");
+      if (Object.prototype.hasOwnProperty.call(deps, "vite")) add("Vite");
+      if (Object.prototype.hasOwnProperty.call(deps, "vue")) add("Vue");
+      if (Object.prototype.hasOwnProperty.call(deps, "svelte")) add("Svelte");
+      if (Object.prototype.hasOwnProperty.call(deps, "express")) add("Express");
+      if (Object.prototype.hasOwnProperty.call(deps, "electron")) add("Electron");
     }
-
-    const isTs =
-      rootNames.has("tsconfig.json") || Object.prototype.hasOwnProperty.call(deps, "typescript");
-    add(isTs ? "Node.js / TypeScript" : "Node.js");
-
-    if (Object.prototype.hasOwnProperty.call(deps, "react")) add("React");
-    if (Object.prototype.hasOwnProperty.call(deps, "next")) add("Next.js");
-    if (Object.prototype.hasOwnProperty.call(deps, "vite")) add("Vite");
-    if (Object.prototype.hasOwnProperty.call(deps, "vue")) add("Vue");
-    if (Object.prototype.hasOwnProperty.call(deps, "svelte")) add("Svelte");
-    if (Object.prototype.hasOwnProperty.call(deps, "express")) add("Express");
-    if (Object.prototype.hasOwnProperty.call(deps, "electron")) add("Electron");
   }
 
   if (rootNames.has("pubspec.yaml")) add("Flutter / Dart");
@@ -263,22 +300,21 @@ function walkProjectFiles(
 }
 
 function collectEgmDocs(canonicalRoot: string): string[] {
-  const docsDir = path.join(canonicalRoot, "docs");
-  const check = verifyChildPath(canonicalRoot, "docs");
-  if (!check.safe || !check.exists || !check.resolved) {
+  const resolvedDocsDir = resolveSafeRegularPath(canonicalRoot, "docs");
+  if (!resolvedDocsDir) {
     return [];
   }
 
   let stats: fs.Stats;
   try {
-    stats = fs.statSync(docsDir);
+    stats = fs.statSync(resolvedDocsDir);
   } catch {
     return [];
   }
   if (!stats.isDirectory()) return [];
 
   const found: string[] = [];
-  walkProjectFiles(check.resolved, (relFromDocs) => {
+  walkProjectFiles(resolvedDocsDir, (relFromDocs) => {
     if (!relFromDocs.toLowerCase().endsWith(".md")) return;
     found.push(`docs/${relFromDocs}`);
     if (found.length >= MAX_EGM_DOCS) return false;
@@ -576,6 +612,13 @@ export class WatcherManager {
   }
 
   async refreshNow(projectId: string): Promise<ProjectRecord> {
+    return this.refreshProject(projectId, true);
+  }
+
+  private async refreshProject(
+    projectId: string,
+    touchActivity: boolean,
+  ): Promise<ProjectRecord> {
     return this.withProjectLock(projectId, async () => {
       const entry = this.watchers.get(projectId);
       const existing = this.store.getProject(projectId);
@@ -601,7 +644,9 @@ export class WatcherManager {
         }
         entry.lastFingerprints = currFingerprints;
         entry.lastHead = git.head;
-        this.touchEntry(entry);
+        if (touchActivity) {
+          this.touchEntry(entry);
+        }
       } else {
         changeFeed = changeFeed.slice(-MAX_CHANGE_FEED);
       }
@@ -790,7 +835,7 @@ export class WatcherManager {
 
     entry.driftTimer = setInterval(() => {
       if (this.disposed || this.watchers.get(projectId) !== entry) return;
-      void this.refreshNow(projectId).catch(() => {
+      void this.refreshProject(projectId, false).catch(() => {
         // Best-effort drift poll; ignore transient errors.
       });
     }, this.driftPollMs);
@@ -830,7 +875,7 @@ export class WatcherManager {
     entry.debounceTimer = setTimeout(() => {
       entry.debounceTimer = null;
       if (this.disposed || this.watchers.get(entry.projectId) !== entry) return;
-      void this.refreshNow(entry.projectId).catch(() => {
+      void this.refreshProject(entry.projectId, false).catch(() => {
         // Best-effort refresh; ignore transient errors.
       });
     }, this.debounceMs);

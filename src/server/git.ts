@@ -264,15 +264,33 @@ function extractPathsFromDiffHeaderLine(headerLine: string): string[] {
   if (!rest) return [];
 
   // Quoted header paths can be tokenized unambiguously.
-  if (rest.startsWith('"') || rest.includes(' "b/')) {
+  if (rest.startsWith('"')) {
     const first = readNextGitToken(rest, 0);
     if (first) {
       const second = readNextGitToken(rest, first.next);
-      if (second) {
+      if (second && second.next === rest.length) {
         const left = stripDiffPrefix(first.token);
         const right = stripDiffPrefix(second.token);
         return [left, right].filter(Boolean);
       }
+    }
+  } else if (rest.includes(' "b/')) {
+    const candidates: string[] = [];
+    let searchFrom = 0;
+    while (searchFrom < rest.length) {
+      const splitIdx = rest.indexOf(' "b/', searchFrom);
+      if (splitIdx === -1) break;
+      const left = stripDiffPrefix(rest.slice(0, splitIdx));
+      const second = readNextGitToken(rest, splitIdx + 1);
+      if (second && second.next === rest.length) {
+        const right = stripDiffPrefix(second.token);
+        if (left) candidates.push(left);
+        if (right) candidates.push(right);
+      }
+      searchFrom = splitIdx + 1;
+    }
+    if (candidates.length > 0) {
+      return candidates;
     }
   }
 
@@ -351,7 +369,7 @@ function extractHunkPaths(hunk: string): string[] {
   return paths;
 }
 
-function filterDiffHunks(rawDiff: string): string {
+export function filterDiffHunks(rawDiff: string): string {
   if (!rawDiff) return "";
   const chunks = rawDiff.split(/(?=^diff --git )/m);
   const kept: string[] = [];
